@@ -1,182 +1,84 @@
-# YTNotes - AI-Powered YouTube Note Generator
+# Starter
 
-Create study notes from YouTube videos, PDFs, or a blank page, with a Quill editor and source-grounded AI assistance.
+A production-ready SaaS starter:
 
-## Notes workspace setup
+- **Backend:** Python 3.13 · FastAPI · SQLAlchemy 2 (async) · Alembic · Postgres (Neon in production)
+- **Frontend:** server-rendered Jinja templates · [htmx 4](https://htmx.org) · hand-written CSS (`app/static/css/app.css`, Tailwind-style utilities, no build step)
+- **Auth:** Google sign-in (OAuth/OIDC) → short-lived JWT access token + rotating refresh token in httpOnly cookies, with revocation on logout
+- **Billing:** [Paddle](https://paddle.com) · one plan, monthly or yearly · 15-day free trial (no card) · checkout, plan switching, pause/resume, cancel/undo, customer portal, failed-payment grace period
+- **Email:** [Resend](https://resend.com) · welcome, payment-failed and cancellation emails · inbound support-mail webhook (forward + auto-reply)
+- **Optional:** usage-based limits (credits/quota ledger) in a single file, `app/services/usage.py`
+- **Ops:** Docker (dev + hardened production image) · GitHub Actions CI/CD · zero-downtime deploys on a VPS behind Cloudflare
 
-See [NOTES_WORKSPACE.md](NOTES_WORKSPACE.md) for the implemented workspace, environment configuration, safe database upgrade, background jobs, asset lifecycle, and verification results. Track implementation and outstanding live-service checks in [plan.md](plan.md).
-
-**Migration warning:** Do not run the old initial Alembic chain blindly: it contains destructive legacy operations. Start with `uv run python -m app.core.notes_schema --check` and follow the reviewed reconciliation instructions. Existing sessions must sign in again after the JWT secret-handling security fix.
-
-The Docker/legacy sections below describe the prior scaffold; prefer the notes workspace guide for the current local setup.
-
-## Overview
-
-- FastAPI backend
-- PostgreSQL database
-- Redis for caching and rate-limiting
-- Uvicorn for running the app in Docker
-
-## Prerequisites
-
-- Docker & Docker Compose
-- Python 3.13 (for local dev virtualenv tasks)
-
-## Quickstart (Docker)
-
-1. Copy environment example and customize values:
+## Quick start
 
 ```bash
-cp .env.example .env
-# Edit .env to set secrets and credentials
+cp .env.example .env     # then fill in GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET
+make secrets             # paste into .env
+make up                  # http://localhost:8000
+make migrate
 ```
 
-2. Start services:
+Full local guide: **[DOCKER_CHEATSHEET.md](DOCKER_CHEATSHEET.md)** · Database: **[ALEMBIC_CHEATSHEET.md](ALEMBIC_CHEATSHEET.md)** · Production: **[VPS_GUIDE.md](VPS_GUIDE.md)**
 
-```bash
-docker-compose up -d --build
+## Pages and routes
+
+| Route | What |
+|---|---|
+| `GET /` | Signed out: landing page (hero, features, how it works, pricing, FAQ). Signed in: dashboard |
+| `POST /auth` → `GET /auth/callback` | Google sign-in (creates the user + 15-day trial on first sign-in, sends the welcome email) |
+| `POST /logout` | Revokes tokens, clears cookies |
+| `GET /account` | Profile, subscription state, buy / switch / pause / resume / cancel |
+| `/billing/*` | JSON endpoints used by the account page (CSRF-protected) |
+| `POST /webhook/paddle` | Signed Paddle webhooks (idempotent, order-safe) |
+| `POST /webhook/resend` | Signed Resend inbound-email webhook (support inbox) |
+| `GET /privacy-policy`, `/terms-of-service` | Generic legal templates; fill in the highlighted placeholders |
+| `GET /health` | Health check for Docker and the deploy script |
+
+## Project layout
+
+```
+main.py                      App factory: middleware, routers, background cleanup
+app/
+  core/                      settings, db, security (CSRF + headers), logging, errors, htmx helpers
+    middlewares/             auth (JWT cookies + refresh), rate limit, exception handlers
+  models/user.py             users, subscriptions, processed_webhooks, auth_tokens, rate_limit_buckets
+  routes/                    auth, dashboard, account, subscription (billing + Paddle webhook), resend_email, page
+  services/                  auth/jwt/cookies/blacklist, oauth, user, subscription, account, email_service, usage (optional)
+  templates/                 base, app_layout (sidebar), index (landing), dashboard, account, legal, errors
+    emails/                  transactional email templates
+  static/css/app.css         the design system (tokens → utilities → components)
+  static/js/                 app.js (htmx CSRF, toasts, confirm dialog, sidebar), account-billing.js
+alembic/                     migrations (0001_initial = the whole schema)
+deploy/                      production compose, deploy script, reverse proxy config
 ```
 
-3. Run database migrations (inside the web container):
+## Making it yours
 
-```bash
-docker-compose exec web uv run alembic upgrade head
-```
+1. **Name and brand:** set `APP_NAME`, `SUPPORT_EMAIL`, `FROM_NAME`, `FROM_EMAIL` in `.env`; change colours at the top of `app/static/css/app.css`; replace `app/static/favicon.svg`.
+2. **Landing copy:** `app/templates/index.html`.
+3. **Legal pages:** fill every highlighted `[placeholder]` in `privacy_policy.html` and `terms_of_service.html` and have them reviewed.
+4. **Plan:** create one product with a monthly and a yearly price in Paddle; set `PADDLE_PRICE_ID_MONTHLY/YEARLY` and the display labels `PLAN_NAME`, `PRICE_MONTHLY_LABEL`, `PRICE_YEARLY_LABEL`. The trial length is `TRIAL_DAYS` in `app/models/user.py`.
+5. **Gate paid features:** `user.has_access` is true during the trial, while active, during the payment grace period and until a cancellation takes effect.
+6. **Your product:** add models in `app/models/`, routes in `app/routes/`, pages extending `app_layout.html`, then `make revision m="..."`.
 
-4. Open the app at `http://localhost:8000`.
+## Paddle setup
 
-## Local Development (optional)
+1. Create the product and its two prices (monthly, yearly).
+2. **Developer tools → Authentication:** create an API key (`PADDLE_API_KEY`) and a client-side token (`PADDLE_CLIENT_TOKEN`).
+3. **Developer tools → Notifications:** destination `{BASE_URL}/webhook/paddle`; events `subscription.created`, `subscription.activated`, `subscription.trialing`, `subscription.updated`, `subscription.past_due`, `subscription.paused`, `subscription.resumed`, `subscription.canceled` and `transaction.payment_failed`. Copy the secret key to `PADDLE_WEBHOOK_SECRET`.
+4. **Checkout settings:** set the default payment link to your domain and get the domain approved before going live.
+5. Test everything in sandbox (test card `4242 4242 4242 4242`) before switching to `PADDLE_ENVIRONMENT=production` and `PADDLE_BASE_URL=https://api.paddle.com`.
 
-1. Create and activate a virtual environment:
+## Resend setup
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-```
+1. Verify your sending domain; set `RESEND_API_KEY`, `FROM_EMAIL`, `FROM_NAME`.
+2. Support inbox: enable inbound email for your domain, add a webhook for `email.received` pointing at `{BASE_URL}/webhook/resend`, and put its signing secret in `RESEND_WEBHOOK_SECRET`. Mail sent to `SUPPORT_EMAIL` is forwarded to `SUPPORT_FORWARD_TO` (reply goes straight to the customer), and the sender gets an auto-reply.
 
-2. Install dependencies (using `uv`):
+## Security built in
 
-```bash
-uv sync
-```
+CSRF tokens on every state-changing request plus an Origin check · `SameSite=Lax` httpOnly cookies · refresh-token rotation and revocation · signed and replay-protected webhooks, each processed exactly once · Postgres-backed rate limiting · strict Content-Security-Policy, HSTS, `X-Frame-Options`, `nosniff` · `no-store` on private pages · production refuses to boot with placeholder secrets · non-root, read-only, capability-free containers.
 
-3. Set `DATABASE_URL` in `.env` to a local Postgres or use Docker DB above.
+## License
 
-4. Run locally:
-
-```bash
-uv run uvicorn main:app --reload --host 0.0.0.0 --port 8000
-```
-
-## Important Environment Variables
-
-- `DATABASE_URL` - e.g. `postgresql://user:pass@db:5432/dbname` (used by the app)
-- `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` - used by the Postgres container to initialise the DB
-- `REDIS_URL` - Redis connection string
-- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` - Google OAuth
-- `OPENAI_API_KEY` - OpenAI API key
-- `JWT_SECRET`, `SECRET` - application secrets
-- `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET` - Paddle payment keys
-
-Add more variables in `.env` as necessary (see `.env` file for full list).
-
-### Google Sheets OAuth callback
-
-In Google Cloud Console, add the exact Google Sheets callback URI to the OAuth
-client's **Authorized redirect URIs**. For a local server this is
-`http://localhost:8000/auth/google_sheets/callback`; for production it is
-`https://<your-domain>/auth/google_sheets/callback`. The scheme, domain, path,
-and port must match exactly.
-
-Enable both **Google Sheets API** and **Google Drive API** for the same Google
-Cloud project. Formdata uses the Drive API only to locate an already-created
-Formdata spreadsheet before retrying, preventing duplicate sheets.
-
-## Viewing Logs
-
-- Follow container logs:
-
-```bash
-docker-compose logs -f web
-```
-
-- The app also writes to `logs/app.log` in the project root. To tail it:
-
-```bash
-tail -f logs/app.log
-```
-
-## Database Access
-
-- List tables using `psql` inside the DB container:
-
-```bash
-docker-compose exec db psql -U $POSTGRES_USER -d $POSTGRES_DB -c "\dt"
-```
-
-## Common Troubleshooting
-
-- `Couldn't connect to localhost:8000`:
-  - Ensure `docker-compose ps` shows `web` running and ports mapped (`0.0.0.0:8000->8000/tcp`).
-  - Inspect logs: `docker-compose logs -f web` and `tail -f logs/app.log`.
-
-- `DATABASE_URL` missing in settings:
-  - Ensure `DATABASE_URL` exists in `.env`. The app reads the env file using Pydantic settings.
-
-- Port conflicts (6379 or 5432):
-  - Stop local services using those ports or change ports in `docker-compose.yml`.
-
-## Useful Commands
-
-```bash
-# Start services in background
-docker-compose up -d
-
-# Stop and remove containers
-docker-compose down
-
-# Remove volumes (clears DB) and restart
-docker-compose down -v
-docker-compose up -d
-
-# Run migrations inside container
-docker-compose exec web uv run alembic upgrade head
-
-# Run tests
-pytest
-```
-
-## Notes
-
-- This repository runs the app with Uvicorn inside Docker for simplicity. For production use, consider adding a reverse proxy and process manager.
-
----
-
-If you'd like, I can commit this README update and also add a `Makefile` with shortcuts for the commands above.
-
-my_project/
-├── app/
-│ ├── api/ # Presentation Layer: FastAPI routers
-│ ├── core/ # Config, security, global dependencies
-│ ├── database/ # DB engine, session setup, migrations
-│ ├── domain/ # Business Layer: Services, domain exceptions
-│ ├── repositories/ # Data Access Layer: CRUD & queries
-│ ├── models/ # SQLAlchemy schemas (DB representation)
-│ ├── schemas/ # Pydantic schemas (Data validation)
-│ └── templates/ # HTML fragments/layouts (HTMX)
-├── tests/ # Pytest suites (unit, integration, e2e)
-└── main.py # Application entry point
-
-### Little more professional
-
-my_project/
-├── app/
-│ ├── api/ # 1. Presentation Layer (Routers)
-│ ├── core/ # 2. Cross-cutting concerns (Exceptions, Config)
-│ ├── database/ # 3. DB session management
-│ ├── domain/ # 4. Business Logic (Services)
-│ ├── models/ # 5. Database Tables (SQLAlchemy)
-│ ├── repositories/ # 6. Data Access Layer (SQL Queries)
-│ └── schemas/ # 7. Data Validation (Pydantic)
-├── templates/ # HTML templates (HTMX partials)
-└── main.py # App entry point
+MIT, see [LICENSE](LICENSE).

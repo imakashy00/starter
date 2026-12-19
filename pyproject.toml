@@ -1,50 +1,39 @@
 [project]
-name = "formdata"
+name = "starter"
 version = "0.1.0"
-description = "Add your description here"
+description = "Production-ready SaaS starter: FastAPI + HTMX + Postgres, Google sign-in, Paddle subscriptions, Resend email."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.17.2",
+    "asyncpg>=0.29.0",
     "authlib>=1.6.5",
+    "fastapi[standard]>=0.136.1",
+    "greenlet>=3.2.4",
+    "httpx>=0.28.1",
     "itsdangerous>=2.2.0",
     "jinja2>=3.1.6",
     "loguru>=0.7.3",
-    "paddle-python-sdk>=1.12.0",
-    "psycopg2-binary>=2.9.11",
+    "psycopg[binary]>=3.3.4",
     "pydantic-settings>=2.12.0",
     "pydantic[email]>=2.12.4",
     "pyjwt[crypto]>=2.10.1",
-    "redis>=7.0.1",
-    "requests>=2.32.5",
+    "resend>=2.35.0",
     "sqlalchemy>=2.0.44",
     "uvicorn[standard]>=0.38.0",
-    "asyncpg>=0.29.0",
-    "slowapi>=0.1.9",
-    "fastapi[standard]>=0.136.1",
-    "greenlet>=3.2.4",
-    "psycopg[binary]>=3.3.4",
-    "pycountry>=26.2.16",
-    "openpyxl>=3.1.5",
-    "resend>=2.35.0",
-    "markdown>=3.10.3",
-    "aioboto3>=15.5.0",
-    "gunicorn>=26.0.0",
-    "setproctitle>=1.3.7",
-    "httpx2>=2.12.0",
-    "aiosqlite>=0.22.1",
-    "youtube-transcript-api>=1.2.5",
-    "pypdf>=7.0.0",
-    "openai>=3.46.0",
-    "pillow>=11.0.0",
-    "tiktoken>=0.9.0",
 ]
 
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"
+# Lets plain `pytest` import the `app` package from the repo root (used by CI).
+pythonpath = [".", "tests"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
 
 [dependency-groups]
-dev = ["playwright>=1.65.3", "pytest>=9.2.0", "pytest-asyncio>=1.5.0"]
+dev = [
+    "aiosqlite>=0.22.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]

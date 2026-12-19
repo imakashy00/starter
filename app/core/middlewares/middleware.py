@@ -1,5 +1,3 @@
-import re
-
 from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse
 from jwt.exceptions import ExpiredSignatureError
@@ -9,7 +7,7 @@ from app.core.db import AsyncSessionLocal
 from app.services.auth import decode, try_refresh, validate_access
 from app.services.cookies import clear_auth_cookies, set_auth_cookies
 
-PUBLIC_PREFIXES = ("/static", "/blogs", "/blog")
+PUBLIC_PREFIXES = ("/static",)
 PUBLIC_PATHS = {
     "/",
     "/health",
@@ -124,10 +122,8 @@ def register_middlewares(app):
             if not request.state.user:
                 return redirect_home()
 
-        is_public = (
-            request.url.path in PUBLIC_PATHS
-            or request.url.path.startswith(PUBLIC_PREFIXES)
-            or (request.url.path == "/notes" and request.method == "GET")
+        is_public = request.url.path in PUBLIC_PATHS or request.url.path.startswith(
+            PUBLIC_PREFIXES
         )
 
         if request.state.user is None and not is_public:

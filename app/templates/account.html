@@ -1,209 +1,146 @@
-{% extends 'base.html' %} {% from 'partials/icons.html' import icon %} {% block title %}Account — Ytnotes{% endblock %} {% block head %}
-<link rel="stylesheet" href="{{ url_for('static', path='/css/account.css') }}" />
-{% endblock %} {% block content %}
-<div id="accountLayout" class="nw nw-account-layout nw-sidebar-collapsed">
-    <a class="nw-skip" href="#page-account">Skip to account</a>
-    <div class="nw-layout">
-        <div id="accountSidebarBackdrop" class="nw-backdrop" hidden></div>
-        <aside id="accountSidebar" class="nw-sidebar" aria-label="Notes workspace">
-            <div class="nw-sidebar-brand">
-                <a class="nw-brand" href="/dashboard" aria-label="Ytnotes library" title="Ytnotes library"
-                    ><img class="nw-logo" src="{{ url_for('static', path='/favicon.svg') }}" width="34" height="34" alt="" /><span class="nw-brand-name"
-                        >Ytnotes</span
-                    ></a
-                >
-                <button
-                    id="accountSidebarToggle"
-                    class="nw-icon nw-sidebar-toggle"
-                    type="button"
-                    aria-label="Expand sidebar"
-                    title="Expand sidebar"
-                    aria-controls="accountSidebar"
-                    aria-expanded="false"
-                    hidden
-                >
-                    <img class="nw-logo nw-sidebar-toggle-logo" src="{{ url_for('static', path='/favicon.svg') }}" width="34" height="34" alt="" />
-                    {{ icon('sidebar') }}
-                </button>
+{% extends 'app_layout.html' %}
+{% block title %}Account · {{ app_name }}{% endblock %}
+{% block content %}
+<div id="page-account" class="space-y-6">
+    <header>
+        <h1 class="text-3xl font-bold tracking-tight">Account</h1>
+        <p class="mt-2 text-gray-500">Your profile and subscription.</p>
+    </header>
+
+    {# ---------------- Profile ---------------- #}
+    <section class="card card-body" aria-labelledby="profile-heading">
+        <h2 id="profile-heading" class="text-lg font-semibold mb-6">Profile</h2>
+        <dl class="dl">
+            <div>
+                <dt>Name</dt>
+                <dd>{{ user.name or 'Not provided' }}</dd>
             </div>
-            <nav class="nw-account-nav" aria-label="Workspace navigation">
-                <a class="nw-account-nav-link" href="/dashboard" aria-label="Back to library" title="Back to library"
-                    >{{ icon('folder') }}<span class="nw-nav-label">Back to library</span></a
-                >
-                <a class="nw-account-nav-link" href="/account" aria-current="page" aria-label="Account" title="Account"
-                    >{{ icon('account') }}<span class="nw-nav-label">Account</span></a
-                >
-            </nav>
-            {% include 'partials/sidebar_account.html' %}
-        </aside>
-        <div class="nw-body nw-account-body">
-            <div id="page-account" class="nw-account-content" tabindex="-1">
-                <header class="nw-account-header">
-                    <span class="nw-eyebrow">YOUR WORKSPACE, YOUR WAY</span>
-                    <h1>Account</h1>
-                    <p>Your profile and subscription, in one place.</p>
-                </header>
-                <section aria-labelledby="profile-heading" class="nw-account-card">
-                    <div class="nw-account-card-heading">
-                        <span class="nw-account-card-icon" aria-hidden="true"
-                            ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                                <circle cx="12" cy="8" r="4" />
-                                <path d="M4 21v-2a8 8 0 0 1 16 0v2" /></svg
-                        ></span>
-                        <h2 id="profile-heading">Profile information</h2>
-                    </div>
-                    <dl class="nw-account-details">
-                        <div>
-                            <dt class="text-sm text-gray-500">Full name</dt>
-                            <dd>{{ user.name }}</dd>
-                        </div>
-                        <div>
-                            <dt class="text-sm text-gray-500">Email address</dt>
-                            <dd class="break-all">{{ user.email }}</dd>
-                        </div>
-                        <div>
-                            <dt class="text-sm text-gray-500">Member since</dt>
-                            <dd>{{ user.created_at.strftime('%b %d, %Y') if user.created_at else 'Not available' }}</dd>
-                        </div>
-                    </dl>
-                    <p class="nw-account-help">Profile details come from your Google sign-in.</p>
-                </section>
-                <section aria-labelledby="subscription-heading" class="nw-account-card">
-                    <div class="nw-account-card-heading">
-                        <span class="nw-account-card-icon" aria-hidden="true"
-                            ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                                <rect x="3" y="5" width="18" height="14" rx="2" />
-                                <path d="M3 10h18M7 15h3" /></svg
-                        ></span>
-                        <h2 id="subscription-heading">Subscription</h2>
-                    </div>
-                    <dl class="nw-account-details">
-                        <div>
-                            <dt class="text-sm text-gray-500">Plan</dt>
-                            <dd>
-                                {{ 'Plan not recognized' if current_plan == 'unknown' else ('No subscription' if current_plan == 'none' else
-                                current_plan|capitalize) }}
-                            </dd>
-                        </div>
-                        <div>
-                            <dt class="text-sm text-gray-500">Status</dt>
-                            <dd>{{ subscription_status|replace('_', ' ')|capitalize }}</dd>
-                        </div>
-                        {% if plan_interval %}
-                        <div>
-                            <dt class="text-sm text-gray-500">Billing interval</dt>
-                            <dd>{{ plan_interval|capitalize }}</dd>
-                        </div>
-                        {% endif %} {% if period_start %}
-                        <div>
-                            <dt class="text-sm text-gray-500">Current period started</dt>
-                            <dd>{{ period_start }}</dd>
-                        </div>
-                        {% endif %} {% if period_end %}
-                        <div>
-                            <dt class="text-sm text-gray-500">Current period ends</dt>
-                            <dd>{{ period_end }}</dd>
-                        </div>
-                        {% endif %} {% if trial_end %}
-                        <div>
-                            <dt class="text-sm text-gray-500">Trial ends</dt>
-                            <dd>{{ trial_end }}{% if trial_days_left == 0 %} (less than one day remaining or expired){% endif %}</dd>
-                        </div>
-                        {% endif %} {% if cancel_at %}
-                        <div>
-                            <dt class="text-sm text-gray-500">Cancellation scheduled</dt>
-                            <dd>{{ cancel_at }}</dd>
-                        </div>
-                        {% endif %} {% if canceled_at %}
-                        <div>
-                            <dt class="text-sm text-gray-500">Canceled on</dt>
-                            <dd>{{ canceled_at }}</dd>
-                        </div>
-                        {% endif %} {% if sub_id %}
-                        <div>
-                            <dt class="text-sm text-gray-500">Subscription ID</dt>
-                            <dd class="break-all text-sm">{{ sub_id }}</dd>
-                        </div>
-                        {% endif %}
-                    </dl>
-                    {% if subscription_status == 'past_due' %}
-                    <p class="nw-account-notice" role="alert">Your payment is past due. Please update your payment details in the billing portal.</p>
-                    {% endif %} {% if subscription_status == 'paused' %}
-                    <p class="text-sm">
-                        Your subscription is paused. Resume to restore subscription access. Resuming may restart billing under your Paddle terms.
-                    </p>
-                    {% endif %} {% if cancel_at %}
-                    <p class="text-sm">Cancellation is scheduled. You can undo it before the effective date.</p>
-                    {% endif %}
-                    <div class="nw-account-actions">
-                        {% if can_pause %}<button type="button" data-billing-action="pause" class="border rounded-lg px-4 py-2">Pause subscription</button>{%
-                        endif %} {% if can_resume %}<button type="button" data-billing-action="resume" class="border rounded-lg px-4 py-2">
-                            Resume subscription</button
-                        >{% endif %} {% if can_cancel %}<button type="button" data-billing-action="cancel" class="border rounded-lg px-4 py-2 text-red-600">
-                            Cancel subscription</button
-                        >{% endif %} {% if can_undo_cancel %}<button type="button" data-billing-action="cancel/undo" class="border rounded-lg px-4 py-2">
-                            Undo cancellation</button
-                        >{% endif %} {% if portal_links.overview_url %}<a
-                            href="{{ portal_links.overview_url }}"
-                            rel="noreferrer"
-                            class="border rounded-lg px-4 py-2"
-                            >Billing portal &amp; invoices</a
-                        >{% endif %}
-                    </div>
-                    {% if portal_unavailable %}
-                    <p role="status" class="text-sm text-gray-600">
-                        The billing portal is temporarily unavailable. Your stored subscription details are shown above. Refresh to try again.
-                    </p>
-                    {% endif %}
-                    <p class="text-sm text-gray-500">
-                        Details reflect the latest saved Paddle updates. Checkout and provider changes may take a moment to sync. Usage metering is not
-                        available on this page.
-                    </p>
-                    <a href="/account" class="text-sm underline">Refresh account details</a>
-                </section>
-                {% if can_buy %}
-                <section aria-labelledby="plans-heading" class="nw-account-card nw-account-plans">
-                    <h2 id="plans-heading">Choose a subscription</h2>
-                    <p class="text-sm text-gray-600">
-                        Review the current price, billing interval, taxes, and terms in Paddle checkout before confirming payment.
-                    </p>
-                    <div class="nw-account-actions">
-                        {% for plan in ['solo', 'studio'] %}
-                        <button
-                            type="button"
-                            data-buy-plan="{{ plan }}"
-                            class="border rounded-lg px-4 py-2"
-                            {%
-                            if
-                            not
-                            checkout_configured
-                            %}disabled{%
-                            endif
-                            %}
-                        >
-                            Buy {{ plan|capitalize }}
-                        </button>
-                        {% endfor %}
-                    </div>
-                    {% if not checkout_configured %}
-                    <p role="status">Checkout is not configured. Please contact support.</p>
-                    {% endif %}
-                </section>
-                {% endif %}
-                <p id="billing-status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1" class="text-sm"></p>
-                <noscript><p>Enable JavaScript to manage your subscription. Your account details remain available above.</p></noscript>
+            <div>
+                <dt>Email</dt>
+                <dd class="break-all">{{ user.email }}</dd>
             </div>
+            <div>
+                <dt>Member since</dt>
+                <dd>{{ user.created_at.strftime('%b %d, %Y') if user.created_at else 'Not available' }}</dd>
+            </div>
+        </dl>
+        <p class="mt-6 text-sm text-gray-500">Profile details come from your Google account.</p>
+    </section>
+
+    {# ---------------- Subscription ---------------- #}
+    <section class="card card-body" aria-labelledby="subscription-heading">
+        <div class="flex items-center justify-between gap-4 mb-6">
+            <h2 id="subscription-heading" class="text-lg font-semibold">Subscription</h2>
+            {% set badge = {'active': 'badge-green', 'trial': 'badge-brand', 'past_due': 'badge-amber', 'paused': 'badge-amber', 'canceled': 'badge-red'} %}
+            <span class="badge {{ badge.get(subscription_status, '') }}">{{ subscription_status|replace('_', ' ')|capitalize }}</span>
         </div>
-    </div>
+        <dl class="dl">
+            <div>
+                <dt>Plan</dt>
+                <dd>
+                    {% if current_plan == 'unknown' %}Plan not recognized{% elif current_plan == 'none' %}No subscription{% elif current_plan == 'trial' %}Free trial{% else %}{{ current_plan }}{% endif %}
+                </dd>
+            </div>
+            {% if billing_cycle in ['monthly', 'yearly'] %}
+            <div>
+                <dt>Billing</dt>
+                <dd>{{ billing_cycle|capitalize }}</dd>
+            </div>
+            {% endif %} {% if period_start %}
+            <div>
+                <dt>Current period started</dt>
+                <dd>{{ period_start }}</dd>
+            </div>
+            {% endif %} {% if period_end %}
+            <div>
+                <dt>Current period ends</dt>
+                <dd>{{ period_end }}</dd>
+            </div>
+            {% endif %} {% if trial_end %}
+            <div>
+                <dt>Trial ends</dt>
+                <dd>{{ trial_end }}{% if not trial_active %} (ended){% elif trial_days_left == 0 %} (today){% endif %}</dd>
+            </div>
+            {% endif %} {% if cancel_at %}
+            <div>
+                <dt>Cancellation scheduled</dt>
+                <dd>{{ cancel_at }}</dd>
+            </div>
+            {% endif %} {% if canceled_at %}
+            <div>
+                <dt>Canceled on</dt>
+                <dd>{{ canceled_at }}</dd>
+            </div>
+            {% endif %} {% if sub_id %}
+            <div>
+                <dt>Subscription ID</dt>
+                <dd class="break-all text-sm font-mono">{{ sub_id }}</dd>
+            </div>
+            {% endif %}
+        </dl>
+
+        {% if subscription_status == 'past_due' %}
+        <p class="alert alert-amber mt-6" role="alert">
+            Your latest payment didn't go through, and Paddle is retrying it.
+            {% if in_grace %}You keep full access until {{ grace_end }}.{% else %}Access is paused until the payment succeeds.{% endif %}
+            Please update your payment method in the billing portal.
+        </p>
+        {% endif %} {% if subscription_status == 'paused' %}
+        <p class="alert mt-6">Your subscription is paused. Resume it to restore access. Resuming restarts billing.</p>
+        {% endif %} {% if cancel_at %}
+        <p class="alert mt-6">Your subscription is set to end on {{ cancel_at }}. You can undo this before then.</p>
+        {% endif %}
+
+        <div class="mt-6 flex flex-wrap gap-3">
+            {% if can_pause and billing_cycle in ['monthly', 'yearly'] %}
+            {% set other = 'yearly' if billing_cycle == 'monthly' else 'monthly' %}
+            <button type="button" class="btn btn-primary" data-change-plan="{{ other }}">Switch to {{ other }}</button>
+            {% endif %}
+            {% if can_pause %}<button type="button" class="btn" data-billing-action="pause">Pause subscription</button>{% endif %}
+            {% if can_resume %}<button type="button" class="btn btn-primary" data-billing-action="resume">Resume subscription</button>{% endif %}
+            {% if can_undo_cancel %}<button type="button" class="btn btn-primary" data-billing-action="cancel/undo">Undo cancellation</button>{% endif %}
+            {% if portal_links.overview_url %}<a class="btn" href="{{ portal_links.overview_url }}" rel="noreferrer" target="_blank">Billing portal &amp; invoices</a>{% endif %}
+            {% if can_cancel %}<button type="button" class="btn btn-danger" data-billing-action="cancel">Cancel subscription</button>{% endif %}
+        </div>
+        {% if portal_unavailable %}
+        <p class="mt-4 text-sm text-gray-500" role="status">The billing portal is temporarily unavailable. Refresh to try again.</p>
+        {% endif %}
+        <p class="mt-6 text-sm text-gray-500">Changes made in checkout can take a few seconds to appear. <a class="underline" href="/account">Refresh</a></p>
+    </section>
+
+    {# ---------------- Plans (buy) ---------------- #}
+    {% if can_buy %}
+    <section class="card card-body" aria-labelledby="plans-heading">
+        <h2 id="plans-heading" class="text-lg font-semibold">Subscribe to {{ plan_name }}</h2>
+        {% if current_plan == 'trial' and trial_active %}
+        <p class="mt-2 text-sm text-gray-600">You're on the free trial until {{ trial_end }}. You won't be charged automatically. Subscribing now starts your paid plan today.</p>
+        {% elif current_plan == 'trial' %}
+        <p class="mt-2 text-sm text-gray-600">Your free trial has ended. Subscribe to keep using {{ app_name }}.</p>
+        {% endif %}
+        <div class="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {% for plan, price, period, note in [('monthly', price_monthly, '/month', 'Billed monthly'), ('yearly', price_yearly, '/year', 'Billed yearly · best value')] %}
+            <div class="card p-6 price-card" data-featured="{{ (plan == 'yearly')|lower }}">
+                <p class="font-semibold">{{ plan|capitalize }}</p>
+                <p class="mt-2"><span class="text-3xl font-bold">{{ price }}</span><span class="text-gray-500">{{ period }}</span></p>
+                <p class="text-sm text-gray-500">{{ note }}</p>
+                <button type="button" class="btn {{ 'btn-primary' if plan == 'yearly' else '' }} btn-block mt-4" data-buy-plan="{{ plan }}" {% if not checkout_configured %}disabled{% endif %}>Buy {{ plan }}</button>
+            </div>
+            {% endfor %}
+        </div>
+        <p class="mt-4 text-xs text-gray-500">Final price, taxes and terms are shown in the secure Paddle checkout before you pay.</p>
+        {% if not checkout_configured %}
+        <p class="mt-2 text-sm text-red" role="status">Checkout is not configured yet. Please contact support.</p>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    <p id="billing-status" class="text-sm" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
+    <noscript><p class="text-sm">Enable JavaScript to manage your subscription.</p></noscript>
 </div>
-{% set billing_config = {'csrfToken': csrf_token, 'paddleClientToken': paddle_client_token, 'paddleEnvironment': paddle_environment, 'checkoutEnabled': can_buy
-and checkout_configured, 'subscriptionStatus': subscription_status} %}
-<script type="application/json" id="billing-config">
-    {{ billing_config|tojson }}
-</script>
-{% endblock %} {% block script %} {% if can_buy and checkout_configured %}
-<script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>
-{% endif %}
+{% set billing_config = {'csrfToken': csrf_token, 'paddleClientToken': paddle_client_token, 'paddleEnvironment': paddle_environment, 'checkoutEnabled': can_buy and checkout_configured, 'subscriptionStatus': subscription_status} %}
+<script type="application/json" id="billing-config">{{ billing_config|tojson }}</script>
+{% endblock %}
+{% block script %}
+{% if can_buy and checkout_configured %}<script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>{% endif %}
 <script defer src="{{ url_for('static', path='/js/account-billing.js') }}"></script>
-<script defer src="{{ url_for('static', path='/js/account-layout.js') }}"></script>
 {% endblock %}

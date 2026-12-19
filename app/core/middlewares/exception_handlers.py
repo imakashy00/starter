@@ -32,9 +32,7 @@ def _error_response(
         )
 
     if is_html_request(request):
-        template = (
-            "404.html" if status_code == status.HTTP_400_BAD_REQUEST else "500.html"
-        )
+        template = "404.html" if status_code == status.HTTP_404_NOT_FOUND else "error.html"
         return temp.TemplateResponse(
             request,
             template,
@@ -72,7 +70,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 return Response(
                     status_code=status.HTTP_200_OK,
                     headers=hx_toast_headers(
-                        "Invalid project resource requested.",
+                        "That page does not exist.",
                         type_="error",
                         redirect="/",
                     ),

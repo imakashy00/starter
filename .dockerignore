@@ -1,0 +1,42 @@
+# Files Docker must NOT send into the image build.
+# Keeps secrets out of the image, and keeps the build fast and small.
+
+# Secrets / local config: never bake these into an image
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Version control and CI
+.git
+.github
+.gitignore
+
+# Python caches and virtualenvs (the image builds its own venv)
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.cache
+.uv
+
+# Tests and dev tooling are not needed at runtime
+tests
+scripts
+node_modules
+
+# Deployment files live on the VPS, not inside the image
+deploy
+Dockerfile
+.dockerignore
+
+# Docs, notes, logs, OS junk
+*.md
+logs
+*.log
+.DS_Store
+.idea
+.vscode

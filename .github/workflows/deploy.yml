@@ -1,0 +1,212 @@
+# =============================================================================
+# CI/CD
+#
+#   every push / pull request ──► test
+#   push to main (or manual run) ──► test ──► build image ──► smoke test ──►
+#                                    push to ghcr.io ──► deploy to the VPS
+#
+# Nothing is deployed unless every test passes AND the freshly built image
+# boots and answers /health.
+#
+# Required GitHub secrets (Settings → Secrets and variables → Actions, or the
+# "production" environment's secrets):
+#   VPS_HOST         server IP address (not the Cloudflare domain)
+#   VPS_PORT         SSH port, e.g. 22 or 2222
+#   VPS_USER         deploy (the deploy user on the server)
+#   VPS_SSH_KEY      private half of the CI-only SSH key (see VPS guide)
+#   VPS_KNOWN_HOSTS  output of `ssh-keyscan -p <port> <ip>` (pins the server's identity)
+# =============================================================================
+
+# Name shown in the GitHub "Actions" tab.
+name: CI/CD
+
+# When this workflow runs.
+on:
+  push:
+    branches: [main]          # every push to main → test + deploy
+  pull_request:               # every PR → test only (deploy jobs are skipped)
+  workflow_dispatch:          # "Run workflow" button for manual (re)deploys
+
+# Least privilege: by default the job token can only read the repo.
+# Jobs that need more (pushing images) ask for it explicitly below.
+permissions:
+  contents: read
+
+# Only one deploy at a time. A newer push waits for the running deploy to
+# finish (never cancelled halfway, since that could leave containers mid-swap).
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.ref) || 'deploy-production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Values shared by all jobs.
+env:
+  REGISTRY: ghcr.io
+  # Image name = ghcr.io/<owner>/<repo>. Docker requires lowercase; this repo already is.
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Run the test suites
+  # ---------------------------------------------------------------------------
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Download the repository code onto the runner.
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # don't leave the git token on disk
+
+      # Install uv (and cache its downloads between runs for speed).
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # Create the venv from uv.lock exactly (--frozen = fail if the lock is stale).
+      # Python version comes from .python-version (3.13).
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # Tests use SQLite, so no database or secrets are needed. Skips cleanly
+      # when the project has no tests/ directory.
+      - name: Run Python tests
+        run: |
+          if [ -d tests ]; then uv run pytest -q; else echo "No tests/ directory; skipping"; fi
+
+  # ---------------------------------------------------------------------------
+  # 2. Build the Docker image, smoke-test it, push it to GitHub Container Registry
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build & push image
+    needs: test                                       # only if tests passed
+    if: github.event_name != 'pull_request'           # PRs never build/deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write                                 # allowed to push to ghcr.io
+    outputs:
+      tag: ${{ github.sha }}                          # handed to the deploy job
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Buildx = Docker's modern builder (supports layer caching in GitHub's cache).
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Log in to ghcr.io with the job's own short-lived token (no PAT needed).
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build the image and load it into the runner's local Docker (not pushed
+      # yet), so the next step can test it. "type=gha" caches layers between runs.
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Start the image exactly as production does (read-only, no capabilities,
+      # tmpfs for /tmp and logs) and make sure /health answers 200.
+      # ENV=development + a dummy database URL lets it boot without real secrets.
+      - name: Smoke test image
+        run: |
+          docker run -d --name smoke -p 127.0.0.1:8000:8000 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --tmpfs /tmp --tmpfs /app/logs:uid=10001,gid=10001 \
+            -e ENV=development \
+            -e DATABASE_URL=postgresql+asyncpg://smoke:smoke@127.0.0.1:1/smoke \
+            "${IMAGE_NAME}:${GITHUB_SHA}"
+          # Poll for up to ~60s.
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then echo; echo "Smoke test passed"; exit 0; fi
+            sleep 2
+          done
+          echo "Container never became healthy. Logs:"; docker logs smoke; exit 1
+
+      # Push the tested image. Tags: the exact commit SHA (what gets deployed,
+      # and what you roll back to) plus "latest" for convenience.
+      - name: Push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
+          cache-from: type=gha                        # reuses the build above → seconds
+
+  # ---------------------------------------------------------------------------
+  # 3. Deploy: SSH to the VPS and run the rolling deploy for this commit
+  # ---------------------------------------------------------------------------
+  deploy:
+    name: Deploy to VPS
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # GitHub "environment": shows deploy history in the repo sidebar, and lets
+    # you add protection rules (e.g. required approval) under Settings → Environments.
+    environment:
+      name: production
+      # Set a repository variable PUBLIC_URL (Settings → Secrets and variables
+      # → Actions → Variables), e.g. https://example.com
+      url: ${{ vars.PUBLIC_URL }}
+    permissions:
+      contents: read
+      packages: read                                  # token can PULL the private image
+    steps:
+      # Write the SSH key and the server's pinned host key to files that only
+      # this runner user can read. Pinning the host key stops a man-in-the-middle
+      # from impersonating the server (no "StrictHostKeyChecking=no" here).
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      # Ask the server to deploy this commit.
+      # - The server only lets this key run /opt/starter/deploy.sh (forced command),
+      #   which accepts nothing except "deploy <40-char sha>".
+      # - The job's GITHUB_TOKEN goes over SSH on stdin (never in the command line
+      #   or logs). The server uses it once to pull the private image; it expires
+      #   when this job finishes.
+      - name: Run rolling deploy on the VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          PULL_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          printf '%s\n' "$PULL_TOKEN" | ssh \
+            -i ~/.ssh/deploy_key \
+            -p "$VPS_PORT" \
+            -o StrictHostKeyChecking=yes \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o ConnectTimeout=20 \
+            -o ServerAliveInterval=15 \
+            "$VPS_USER@$VPS_HOST" "deploy $TAG"
+
+      # Delete the key from the runner even if the deploy failed.
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

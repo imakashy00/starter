@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
@@ -10,7 +11,10 @@ from app.models.user import Subscription, User
 from app.schemas.user import RegisterUser, SubscriptionStatus
 
 
-async def register_user(userinfo: RegisterUser, db: AsyncSession):
+async def register_user(
+    userinfo: RegisterUser, db: AsyncSession
+) -> tuple[uuid.UUID, bool]:
+    """Find or create the user. Returns (user_id, created)."""
     try:
         result = await db.execute(
             select(User).filter(User.google_sub == userinfo.google_sub)
@@ -21,7 +25,7 @@ async def register_user(userinfo: RegisterUser, db: AsyncSession):
             db_user.last_login = datetime.now(UTC)
             await db.commit()
             await db.refresh(db_user)
-            return db_user.id
+            return db_user.id, False
 
         # 1. Initialize the new user (Do not commit yet)
         new_user = User(
@@ -37,7 +41,6 @@ async def register_user(userinfo: RegisterUser, db: AsyncSession):
         await db.flush()
 
         # 3. Initialize the subscription using the flushed user ID
-        # Added .value to fix the Enum serialization crash found in your logs
         subscription = Subscription(
             user_id=new_user.id,
             status=SubscriptionStatus.TRIAL.value,
@@ -46,7 +49,7 @@ async def register_user(userinfo: RegisterUser, db: AsyncSession):
 
         # 4. Commit once. If either step fails, the entire transaction rolls back.
         await db.commit()
-        return new_user.id
+        return new_user.id, True
 
     except SQLAlchemyError as e:
         await db.rollback()

@@ -1,11 +1,17 @@
 import hashlib
 import hmac
-import secrets
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+)
 from fastapi.responses import JSONResponse
 from loguru import logger as log
 from pydantic import BaseModel, ConfigDict
@@ -14,17 +20,25 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
+from app.core.security import csrf_protect
 from app.core.settings import settings
-from app.models.user import ProcessedWebhook, Subscription, User
+from app.models.user import BILLING_GRACE_DAYS, ProcessedWebhook, Subscription, User
 from app.services.account import as_utc
 from app.services.dependencies import current_user
+from app.services.email_service import (
+    send_payment_failed_email,
+    send_subscription_canceled_email,
+)
 from app.services.subscription import (
+    PaymentFailedWebhook,
     SubscriptionWebhook,
     handle_paddle_webhook,
+    mark_applied,
     paddle_request,
     plan_from_price_id,
     plan_price_ids,
     secret_value,
+    set_status,
 )
 
 user_router = APIRouter()
@@ -37,29 +51,7 @@ async def billing_user(
 ) -> User:
     if user is None:
         raise HTTPException(401, "Authentication required")
-    token = request.scope.get("session", {}).get("csrf_token", "")
-    supplied = request.headers.get("x-csrf-token", "")
-    origin = request.headers.get("origin")
-    same_origin = True
-    if origin:
-        try:
-            parsed = urlsplit(origin)
-            same_origin = (parsed.scheme, parsed.netloc) == (
-                request.url.scheme,
-                request.url.netloc,
-            )
-        except ValueError:
-            same_origin = False
-    if (
-        not token
-        or not supplied
-        or not secrets.compare_digest(supplied.encode(), token.encode())
-        or not same_origin
-        or request.headers.get("sec-fetch-site") == "cross-site"
-    ):
-        raise HTTPException(
-            403, "Security check failed. Reload your account before retrying."
-        )
+    await csrf_protect(request)
     response.headers["Cache-Control"] = "private, no-store"
     return user
 
@@ -70,7 +62,7 @@ Database = Annotated[AsyncSession, Depends(get_db)]
 
 class ChangePlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    plan: Literal["solo", "studio"]
+    plan: Literal["monthly", "yearly"]
 
 
 class ResumeRequest(BaseModel):
@@ -113,10 +105,59 @@ def verify_signature(sig_header: str, raw_body: bytes) -> bool:
         return False
 
 
+def _subscription_id_for_event(event_type: str, data: dict) -> str | None:
+    if event_type.startswith("transaction."):
+        return PaymentFailedWebhook.from_payload(data).subscription_id
+    value = data.get("id")
+    return value if isinstance(value, str) else None
+
+
+async def _billing_snapshot(db: AsyncSession, subscription_id: str | None):
+    if not subscription_id:
+        return None
+    sub = await db.scalar(
+        select(Subscription).where(Subscription.subscription_id == subscription_id)
+    )
+    return (sub.status, sub.cancel_at) if sub else None
+
+
+def _queue_billing_emails(
+    background: BackgroundTasks,
+    event_type: str,
+    before: tuple | None,
+    sub: Subscription | None,
+) -> None:
+    """Email the user about real state changes only (never on stale/duplicate events)."""
+    if sub is None or sub.user is None:
+        return
+    old_status, old_cancel_at = before or (None, None)
+    user = sub.user
+    if sub.status == "past_due" and old_status != "past_due":
+        grace_end = (
+            as_utc(sub.past_due_at) + timedelta(days=BILLING_GRACE_DAYS)
+            if sub.past_due_at
+            else None
+        )
+        background.add_task(send_payment_failed_email, user.email, user.name, grace_end)
+    elif (
+        event_type == "subscription.canceled"
+        and sub.status == "canceled"
+        and old_status != "canceled"
+    ):
+        background.add_task(
+            send_subscription_canceled_email, user.email, user.name, sub.cancel_at, True
+        )
+    elif sub.cancel_at and not old_cancel_at and sub.status != "canceled":
+        background.add_task(
+            send_subscription_canceled_email, user.email, user.name, sub.cancel_at, False
+        )
+
+
 @user_router.post("/webhook/paddle")
 async def process_webhook(
     request: Request,
     db: Database,
+    background: BackgroundTasks,
     paddle_signature: Annotated[str | None, Header()] = None,
 ):
     secret = secret_value(settings.PADDLE_WEBHOOK_SECRET)
@@ -142,13 +183,29 @@ async def process_webhook(
             ProcessedWebhook(event_id=webhook.event_id, event_type=webhook.event_type)
         )
         await db.flush()
-        await handle_paddle_webhook(webhook.event_type, webhook.data, db)
+        try:
+            occurred_at = datetime.fromisoformat(webhook.occurred_at)
+        except ValueError:
+            occurred_at = None
+        before = await _billing_snapshot(
+            db, _subscription_id_for_event(webhook.event_type, webhook.data)
+        )
+        result = await handle_paddle_webhook(
+            webhook.event_type, webhook.data, db, occurred_at
+        )
         await db.commit()
-        return JSONResponse({"ok": True})
     except Exception as exc:
         await db.rollback()
         log.warning("Paddle webhook processing failed ({})", type(exc).__name__)
         raise HTTPException(503, "Webhook processing failed; retry later") from exc
+
+    if isinstance(result, Subscription):
+        try:
+            await db.refresh(result, attribute_names=["user"])
+            _queue_billing_emails(background, webhook.event_type, before, result)
+        except Exception as exc:  # emails must never fail an applied webhook
+            log.warning("Could not queue billing email ({})", type(exc).__name__)
+    return JSONResponse({"ok": True})
 
 
 async def _get_subscription_or_404(user: User, db: AsyncSession) -> Subscription:
@@ -197,7 +254,12 @@ async def _save_provider_state(
         raise HTTPException(
             502, "Unexpected billing response. Refresh your account before retrying."
         )
-    subscription.status = "trial" if parsed.status == "trialing" else parsed.status
+    set_status(
+        subscription,
+        "trial" if parsed.status == "trialing" else parsed.status,
+        datetime.now(UTC),
+    )
+    mark_applied(subscription, parsed.updated_at)
     subscription.price_id = parsed.price_id or subscription.price_id
     subscription.plan_interval = parsed.plan_interval or subscription.plan_interval
     subscription.current_period_start = (
@@ -221,6 +283,26 @@ async def _save_provider_state(
         ) from exc
 
 
+@user_router.get("/billing/status")
+async def handle_billing_status(
+    response: Response,
+    user: Annotated[User | None, Depends(current_user)],
+    db: Database,
+):
+    """Read-only state the account page polls after checkout until Paddle confirms."""
+    if user is None:
+        raise HTTPException(401, "Authentication required")
+    response.headers["Cache-Control"] = "private, no-store"
+    subscription = await db.scalar(
+        select(Subscription).where(Subscription.user_id == user.id)
+    )
+    return {
+        "status": subscription.status if subscription else "inactive",
+        "has_subscription": bool(subscription and subscription.subscription_id),
+        "has_access": bool(subscription and subscription.has_access),
+    }
+
+
 @user_router.post("/billing/checkout")
 async def handle_billing_checkout(
     payload: ChangePlanRequest, request: Request, user: BillingUser, db: Database
@@ -238,10 +320,17 @@ async def handle_billing_checkout(
     price = _price_for_plan(payload.plan)
     pending = request.session.get("billing_checkout", {})
     now = datetime.now(UTC).timestamp()
+    # Reuse only a checkout nothing has happened since: once the subscription row
+    # changes (purchase completed, canceled, ...) that transaction is spent.
+    unchanged = subscription is None or (
+        subscription.updated_at is not None
+        and as_utc(subscription.updated_at).timestamp() <= pending.get("created_at", 0)
+    )
     if (
         pending.get("user_id") == str(user.id)
         and pending.get("price") == price
         and now - pending.get("created_at", 0) < 1800
+        and unchanged
     ):
         return {"transaction_id": pending["transaction_id"]}
     # Bind ownership and the price server-side; the browser only receives a transaction ID.

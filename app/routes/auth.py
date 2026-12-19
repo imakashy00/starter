@@ -1,12 +1,14 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 from loguru import logger as log
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
+from app.core.htmx import is_htmx
+from app.core.security import csrf_protect
 from app.models.user import User
 from app.schemas.error import AuthenticationError, TokenGenerationError
 from app.schemas.user import RegisterUser
@@ -19,86 +21,90 @@ from app.services.dependencies import (
     _validate_userinfo,
     current_user,
 )
+from app.services.email_service import send_welcome_email
 from app.services.oauth import get_oauth_redirect_uri, oauth
 from app.services.user import register_user
 
 auth_router = APIRouter(tags=["auth"])
 
 
-@auth_router.post("/auth")
+def _redirect(request: Request, url: str) -> Response:
+    """htmx can't follow redirects to another origin; tell it to navigate instead."""
+    if is_htmx(request):
+        return Response(status_code=200, headers={"HX-Redirect": url})
+    return RedirectResponse(url=url, status_code=303)
+
+
+@auth_router.post("/auth", dependencies=[Depends(csrf_protect)])
 async def login(request: Request):
     redirect_uri = get_oauth_redirect_uri(request, "auth_callback")
     response = await oauth.google.authorize_redirect(request, redirect_uri)
-    if request.headers.get("HX-Request") == "true":
-        # A fetch cannot follow Google's authorization redirect cross-origin.
-        # Keep Authlib's session/state, but navigate the browser itself.
-        return Response(
-            status_code=200, headers={"HX-Redirect": response.headers["location"]}
-        )
-    return response
+    # Keep Authlib's session/state, but let the browser itself navigate to Google.
+    return _redirect(request, response.headers["location"])
 
 
 @auth_router.get("/auth/callback")
-async def auth_callback(request: Request, db: Annotated[AsyncSession, Depends(get_db)]):
-    # 1. Token Exchange and User Info Validation
+async def auth_callback(
+    request: Request,
+    background: BackgroundTasks,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    # 1. Token exchange and user info validation
     try:
         token = await _exchange_google_token(request)
         user_data = _validate_userinfo(token)
     except AuthenticationError:
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(url="/?error=signin", status_code=303)
 
-    # 2. User Registration or Login (CRUD Operation)
-    user_id = None
+    # 2. Find or create the user (and their trial subscription)
     try:
-        user_info_schema = RegisterUser(**user_data)
-        user_id = await register_user(userinfo=user_info_schema, db=db)
-        log.info(f"👤 User registration/lookup successful. Internal ID: {user_id}")
-    except SQLAlchemyError as e:
-        log.critical(
-            f"🚫Database Error during user registration/lookup: {e}", exc_info=True
+        user_id, created = await register_user(
+            userinfo=RegisterUser(**user_data), db=db
         )
-        return RedirectResponse(url="/", status_code=303)
+    except SQLAlchemyError:
+        log.critical("Database error during sign-in", exc_info=True)
+        return RedirectResponse(url="/?error=signin", status_code=303)
 
-    # 3. Token Issuance and Storage
+    # 3. Issue and store tokens
     try:
         access_token, refresh_token = await _issue_and_store_tokens(
             db, user_id=user_id, email=user_data["email"]
         )
     except TokenGenerationError:
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(url="/?error=signin", status_code=303)
 
-    # 4. Final Response and Cookie Setting
+    if created:
+        background.add_task(send_welcome_email, user_data["email"], user_data["name"])
+
     resp = RedirectResponse(url="/", status_code=303)
-    log.debug("Setting secure authentication cookies.")
     set_auth_cookies(resp, access_token, refresh_token)
-
     return resp
 
 
-@auth_router.post("/logout")
+@auth_router.post("/logout", dependencies=[Depends(csrf_protect)])
 async def logout(
     request: Request,
-    user: Annotated[User, Depends(current_user)],
+    user: Annotated[User | None, Depends(current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    resp = RedirectResponse(url="/", status_code=303)  # 303 = See Other
-    # best-effort: try revoke access + refresh if present
-    for name in ("access_token", "refresh_token"):
-        token = request.cookies.get(name)
-        if not token:
-            continue
-        try:
-            payload = decode(token)
-        except SQLAlchemyError:
-            continue
-        is_refresh = payload.get("type") == "refresh"
-        await revoke(
-            db,
-            payload["jti"],
-            payload["exp"],
-            user.id,
-            user.email,
-            delete_refresh_whitelist=is_refresh,
-        )
+    resp = _redirect(request, "/")
+    if user is not None:
+        # Best effort: revoke the access and refresh tokens if present.
+        for name in ("access_token", "refresh_token"):
+            token = request.cookies.get(name)
+            if not token:
+                continue
+            try:
+                payload = decode(token)
+            except Exception:
+                continue
+            await revoke(
+                db,
+                payload["jti"],
+                payload["exp"],
+                user.id,
+                user.email,
+                delete_refresh_whitelist=payload.get("type") == "refresh",
+            )
     clear_auth_cookies(resp)
     return resp

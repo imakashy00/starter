@@ -1,185 +1,170 @@
-from datetime import datetime
-from typing import Any, NotRequired, TypedDict
+"""Inbound support mail (Resend Inbound).
+
+Flow: someone emails SUPPORT_EMAIL -> Resend calls POST /webhook/resend with a
+signed `email.received` event -> we verify the signature, record the event once
+(ProcessedWebhook), then in the background:
+  1. fetch the full message from Resend,
+  2. forward it to SUPPORT_FORWARD_TO with Reply-To set to the sender,
+  3. send the sender a short auto-reply (loop-safe).
+"""
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import html
+import json
+import re
+import time
+from email.utils import parseaddr
+from typing import Annotated, Any
 
 import resend
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from loguru import logger as log
-from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_db
 from app.core.settings import settings
+from app.models.user import ProcessedWebhook
+from app.services.email_service import (
+    email_configured,
+    send_email,
+    send_support_autoreply,
+)
 
 email_router = APIRouter()
 
-resend.api_key = settings.RESEND_API_KEY
+# Resend signs webhooks with Svix: HMAC-SHA256 over "{id}.{timestamp}.{body}"
+# using the base64 secret after the "whsec_" prefix.
+WEBHOOK_TOLERANCE_SECONDS = 300
 
 
-class ExtractedEmailData(BaseModel):
-    email_id: str
-    from_address: str
-    from_name: str
-    to_addresses: list[str]
-    cc_addresses: list[str]
-    bcc_addresses: list[str]
-    reply_to: list[str]
-    subject: str
-    date_created: datetime | None = None
-    text_content: str | None = None
-    return_path: str | None = None
-    message_id: str | None = None
-    attachments: list[dict[str, Any]] = Field(default_factory=list)
-    raw_download_url: str | None = None
-    spam_verdict: str | None = None
-    virus_verdict: str | None = None
-    additional_metadata: dict[str, Any] = Field(default_factory=dict)
+def verify_resend_signature(
+    secret: str, msg_id: str, timestamp: str, signatures: str, body: bytes
+) -> bool:
+    if not (secret and msg_id and timestamp and signatures):
+        return False
+    try:
+        if abs(time.time() - int(timestamp)) > WEBHOOK_TOLERANCE_SECONDS:
+            return False  # stale or replayed
+        key = base64.b64decode(secret.removeprefix("whsec_"))
+    except (ValueError, TypeError):
+        return False
+    signed = f"{msg_id}.{timestamp}.".encode() + body
+    expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+    # The header may carry several space-separated "v1,<sig>" values (key rotation).
+    for candidate in signatures.split():
+        version, _, value = candidate.partition(",")
+        if version == "v1" and hmac.compare_digest(value, expected):
+            return True
+    return False
 
 
-class Attachment(BaseModel):
-    id: str
-    filename: str
-    content_type: str
-    content_disposition: str
-    content_id: str | None = None
-
-
-class EmailData(BaseModel):
-    email_id: str
-    created_at: str
-    from_: str | None = None  # Note: 'from' is a reserved keyword, use 'from_'
-    to: list[str]
-    cc: list[str] = []
-    bcc: list[str] = []
-    subject: str
-    message_id: str
-    attachments: list[Attachment] = []
-    tags: dict[str, str] | None = None
-
-
-class WebhookPayload(BaseModel):
-    type: str
-    created_at: str
-    data: EmailData
-
-
-class EmailAttachment(TypedDict):
-    id: str
-    filename: str | None
-    content_type: str
-    content_id: str | None
-    content_disposition: str | None
-    size: int | None
-
-
-class ReceivedEmail(TypedDict):
-    object: str
-    id: str
-    to: list[str]
-    created_at: str
-    subject: str
-    html: str | None
-    text: str | None
-    bcc: list[str] | None
-    cc: list[str] | None
-    reply_to: list[str] | None
-    received_for: list[str]
-    headers: NotRequired[dict[str, str]]
+def _addresses(values: Any) -> list[str]:
+    if not values:
+        return []
+    if isinstance(values, str):
+        values = [values]
+    return [parseaddr(v)[1].lower() for v in values if isinstance(v, str)]
 
 
 @email_router.post("/webhook/resend")
 async def handle_receive_support_mail(
-    payload: Request, background_tasks: BackgroundTasks
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
+    secret = settings.RESEND_WEBHOOK_SECRET.get_secret_value()
+    if not secret:
+        raise HTTPException(status_code=503, detail="Webhook not configured")
+    raw = await request.body()
+    msg_id = request.headers.get("svix-id", "")
+    if not verify_resend_signature(
+        secret,
+        msg_id,
+        request.headers.get("svix-timestamp", ""),
+        request.headers.get("svix-signature", ""),
+        raw,
+    ):
+        raise HTTPException(status_code=401, detail="Invalid signature")
     try:
-        body = await payload.json()
+        body = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid webhook payload") from exc
 
-        # Verify it's an email.received event
-        if body.get("type") != "email.received":
-            return {"status": "ignored", "reason": "Not an email.received event"}
+    if body.get("type") != "email.received":
+        return {"status": "ignored"}
 
-        data = body.get("data", {})
-        email_id = data.get("email_id")
-        to_addresses = data.get("to", [])
-        if to_addresses[0] == "support@formdata.cloud":
-            background_tasks.add_task(fetch_and_process_email, email_id)
-        return {"status": "success", "email_id": email_id}
-
-    except Exception as e:
-        print(f"Error processing webhook: {e!s}")
+    data = body.get("data") or {}
+    email_id = data.get("email_id")
+    if not isinstance(email_id, str) or not email_id:
         raise HTTPException(status_code=400, detail="Invalid webhook payload")
+    if settings.SUPPORT_EMAIL.lower() not in _addresses(data.get("to")):
+        return {"status": "ignored"}
+
+    # Svix retries until it gets a 2xx; handle each message once.
+    event_id = f"resend:{msg_id}"
+    if await db.scalar(
+        select(ProcessedWebhook).where(ProcessedWebhook.event_id == event_id)
+    ):
+        return {"status": "skipped"}
+    db.add(ProcessedWebhook(event_id=event_id, event_type="email.received"))
+    await db.commit()
+
+    background_tasks.add_task(process_support_email, email_id)
+    return {"status": "accepted"}
 
 
-async def fetch_and_process_email(email_id: str):
+def _is_automated(message: dict, sender: str) -> bool:
+    """Never auto-reply to robots, lists or ourselves (prevents mail loops)."""
+    headers = {k.lower(): str(v).lower() for k, v in (message.get("headers") or {}).items()}
+    own = {settings.FROM_EMAIL.lower(), settings.SUPPORT_EMAIL.lower()}
+    return (
+        not sender
+        or sender in own
+        or re.match(r"^(no-?reply|mailer-daemon|postmaster|bounce)", sender) is not None
+        or headers.get("auto-submitted", "no") != "no"
+        or headers.get("precedence") in {"bulk", "junk", "list"}
+        or "list-id" in headers
+        or "list-unsubscribe" in headers
+    )
+
+
+async def process_support_email(email_id: str) -> None:
+    if not email_configured():
+        log.info("Support email {} received (email not configured, not forwarded)", email_id)
+        return
     try:
-        email = resend.Emails.Receiving.get(email_id)
-        print(f"Email==>{email}")
-        print(extract_resend_webhook_data(email))
+        resend.api_key = settings.RESEND_API_KEY.get_secret_value()
+        message: dict = await asyncio.to_thread(resend.Emails.Receiving.get, email_id)  # type: ignore[assignment]
+    except Exception as exc:
+        log.error("Could not fetch inbound email {}: {}", email_id, type(exc).__name__)
+        return
 
-    except Exception as e:
-        log.error(f"Something went wrong while fetching full email: {e}")
-        raise HTTPException(status_code=400, detail=f"Failed to retrieve email: {e!s}")
+    raw_from = message.get("from") or (message.get("headers") or {}).get("from", "")
+    sender_name, sender = parseaddr(str(raw_from))
+    sender = sender.lower()
+    subject = str(message.get("subject") or "(no subject)")[:200]
+    text_body = message.get("text") or ""
 
-
-def extract_resend_webhook_data(payload: ReceivedEmail) -> ExtractedEmailData:
-    """
-    Extracts and maps raw Resend email webhook data from ReceivedEmail TypedDict
-    into the structured ExtractedEmailData Pydantic model.
-    """
-    # Safeguard headers dictionary fallback since it is NotRequired
-    headers = payload.get("headers") or {}
-
-    # Safely extract from_address and display name from headers['from']
-    # Example format: '"Akash yadav" <yakashadav26@gmail.com>'
-    raw_from_header = headers.get("from", "")
-    from_name = ""
-    from_address = ""
-
-    if "<" in raw_from_header and ">" in raw_from_header:
-        # Extract display name part before '<'
-        name_part = raw_from_header.split("<")[0]
-        from_name = name_part.strip().strip('"').strip("'").strip()
-
-        # Extract address part between '<' and '>'
-        from_address = raw_from_header.split("<")[1].split(">")[0].strip()
+    if settings.SUPPORT_FORWARD_TO:
+        forwarded = (
+            f"<p><strong>From:</strong> {html.escape(sender_name)} &lt;{html.escape(sender)}&gt;<br>"
+            f"<strong>Subject:</strong> {html.escape(subject)}</p><hr>"
+            f"<pre style=\"white-space:pre-wrap;font-family:inherit\">{html.escape(text_body)}</pre>"
+        )
+        await send_email(
+            settings.SUPPORT_FORWARD_TO,
+            f"[Support] {subject}",
+            forwarded,
+            text=f"From: {sender_name} <{sender}>\nSubject: {subject}\n\n{text_body}",
+            reply_to=sender or None,
+            idempotency_key=f"support-forward/{email_id}",
+        )
     else:
-        # Fallback if header format doesn't match standard routing wrappers
-        from_address = raw_from_header
-        from_name = raw_from_header
+        log.info("Support email from {} ({!r}); SUPPORT_FORWARD_TO not set", sender, subject)
 
-    # Extract non-TypedDict payload fields safely via fallback casting
-    # (Since ReceivedEmail payload dictionary might contain extra un-typed keys like 'raw')
-    raw_section = payload.get("raw") if isinstance(payload, dict) else {}
-    raw_download_url = (
-        raw_section.get("download_url") if isinstance(raw_section, dict) else None
-    )
-
-    # Handle list properties that can arrive as None values
-    to_addresses = payload.get("to") or []
-    cc_addresses = payload.get("cc") or []
-    bcc_addresses = payload.get("bcc") or []
-    reply_to = payload.get("reply_to") or []
-    attachments = payload.get("attachments") or []
-
-    return ExtractedEmailData(
-        email_id=payload.get("id", ""),
-        from_address=from_address,
-        from_name=from_name,
-        to_addresses=to_addresses,
-        cc_addresses=cc_addresses,
-        bcc_addresses=bcc_addresses,
-        reply_to=reply_to,
-        subject=payload.get("subject", ""),
-        date_created=payload.get(  # type: ignore
-            "created_at"
-        ),
-        text_content=payload.get("text"),
-        return_path=headers.get("return-path"),
-        message_id=headers.get("message-id"),
-        attachments=attachments,
-        raw_download_url=raw_download_url,
-        spam_verdict=headers.get("x-ses-spam-verdict"),
-        virus_verdict=headers.get("x-ses-virus-verdict"),
-        additional_metadata={
-            "html_format": payload.get("html_format"),
-            "http_headers": payload.get("http_headers", {}),
-            "received_for": payload.get("received_for", []),
-        },
-    )
+    if not _is_automated(message, sender):
+        await send_support_autoreply(sender, subject)

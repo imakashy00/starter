@@ -1,24 +1,16 @@
-{% extends 'base.html' %}
-
-{% block title %}Dashboard — Formdata{% endblock %}
-
+{% extends 'app_layout.html' %}
+{% block title %}Dashboard · {{ app_name }}{% endblock %}
 {% block content %}
-<div class="page active animate-slide-up bg-gray-50/50 min-h-screen" id="page-dashboard">
-    <div class="p-5 md:p-7 max-w-7xl mx-auto space-y-6">
-        <div>
-            <h2 class="text-xl font-extrabold text-gray-900">Welcome back, {{ user.name }} 👋</h2>
-            <p class="text-sm text-gray-500 mt-0.5">Your forms, submissions, and monthly allowance at a glance.</p>
-        </div>
-
-        {% include 'partials/dashboard/metrics.html' %}
-
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div class="lg:col-span-2">{% include 'partials/dashboard/trend.html' %}</div>
-            {% include 'partials/dashboard/quota.html' %}
-        </div>
-
-        {% include 'partials/dashboard/top_forms.html' %}
-        {% include 'partials/dashboard/recent_submissions.html' %}
+<section class="welcome">
+    <div>
+        <h1 class="text-4xl md:text-6xl font-bold tracking-tight">Welcome to {{ app_name }}</h1>
+        {% if current_plan == 'trial' and trial_active %}
+        <p class="mt-4 text-gray-500">Your free trial ends on {{ trial_end }}. <a class="text-brand underline" href="/account#plans-heading">Subscribe</a></p>
+        {% elif current_plan == 'trial' %}
+        <p class="mt-4 text-gray-500">Your free trial has ended. <a class="text-brand underline" href="/account#plans-heading">Choose a plan</a> to continue.</p>
+        {% elif subscription_status == 'past_due' %}
+        <p class="mt-4 text-amber">Your last payment failed. <a class="underline" href="/account">Update your payment method</a></p>
+        {% endif %}
     </div>
-</div>
+</section>
 {% endblock %}

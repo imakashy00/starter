@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Something went wrong · {{ app_name }}{% endblock %}
+{% block body %}
+<main id="main" class="min-h-screen grid place-items-center px-6 text-center">
+    <div class="max-w-md">
+        <p class="eyebrow">Error {{ status_code|default(500) }}</p>
+        <h1 class="mt-3 text-4xl font-bold tracking-tight">{% if status_code|default(500) >= 500 %}Something went wrong{% else %}We couldn't do that{% endif %}</h1>
+        <p class="mt-4 text-gray-600">{{ detail|default('An unexpected error occurred. Please try again.') }}</p>
+        <div class="mt-8 flex gap-3 justify-center">
+            <a class="btn btn-primary" href="/">Go home</a>
+            <a class="btn" href="mailto:{{ support_email }}">Contact support</a>
+        </div>
+    </div>
+</main>
+{% endblock %}

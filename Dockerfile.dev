@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1
+# =============================================================================
+# LOCAL DEVELOPMENT image (used by compose.yaml, not by production).
+#
+# Production uses ./Dockerfile. This image differs on purpose:
+#   - includes dev dependencies (pytest, aiosqlite)
+#   - the source code is NOT copied in; compose bind-mounts the repo at /app so
+#     edits on your machine are picked up instantly by `uvicorn --reload`
+#   - the virtualenv lives at /opt/venv, outside /app, so the bind mount (and
+#     a host .venv with macOS binaries) can never shadow it
+# =============================================================================
+
+FROM ghcr.io/astral-sh/uv:0.11.11 AS uv
+
+FROM python:3.13-slim
+
+COPY --from=uv /uv /usr/local/bin/uv
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /app
+
+# Dependencies only (incl. dev group). Re-runs only when pyproject/uv.lock
+# change; rebuild with `make build` after changing dependencies.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=bind,source=uv.lock,target=uv.lock \
+    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    uv sync --frozen --no-install-project
+
+EXPOSE 8000
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

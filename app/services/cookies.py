@@ -5,13 +5,12 @@ from app.core.settings import settings
 
 
 def _cookie_kwargs() -> dict:
-    # SameSite=None requires Secure; use Lax on localhost (http)
-    secure = settings.SECURE_COOKIES
-    samesite = "none" if secure else "lax"
+    # Lax: sent on top-level navigation (incl. the OAuth return), never on
+    # cross-site POSTs or iframes, which blocks most CSRF on its own.
     return {
         "httponly": True,
-        "secure": secure,
-        "samesite": samesite,
+        "secure": settings.SECURE_COOKIES,
+        "samesite": "lax",
         "path": "/",
     }
 

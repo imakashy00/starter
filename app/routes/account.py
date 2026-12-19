@@ -1,4 +1,3 @@
-import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -6,6 +5,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
+from app.core.security import get_csrf_token
 from app.core.settings import settings
 from app.core.templates import temp
 from app.models.user import User
@@ -24,7 +24,7 @@ async def handle_get_account_details(
 ):
     if user is None:
         raise HTTPException(401, "Authentication required")
-    token = request.session.setdefault("csrf_token", secrets.token_urlsafe(32))
+    token = get_csrf_token(request)
     billing = await get_account_billing_data(db=db, user=user)
     client_token = secret_value(settings.PADDLE_CLIENT_TOKEN)
     response = temp.TemplateResponse(

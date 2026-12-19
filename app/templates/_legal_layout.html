@@ -1,0 +1,8 @@
+{% extends 'base.html' %}
+{% block body %}
+{% include 'partials/navbar.html' %}
+<main id="main" class="container py-16">
+    <article class="prose">{% block legal %}{% endblock %}</article>
+</main>
+{% include 'partials/footer.html' %}
+{% endblock %}

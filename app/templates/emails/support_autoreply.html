@@ -1,0 +1,6 @@
+{% extends "_layout.html" %}
+{% block body %}
+<p style="margin:0 0 16px;">Hi,</p>
+<p style="margin:0 0 16px;">Thanks for contacting {{ app_name }} support. We've received your message{% if subject %} "<em>{{ subject }}</em>"{% endif %} and will get back to you as soon as possible, usually within one business day.</p>
+<p style="margin:0;">You don't need to reply to this automatic message.</p>
+{% endblock %}

@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.settings import settings
 from app.models.user import Subscription, User
 from app.schemas.user import SubscriptionStatus
-from app.services.bill_calculation import bill_overage, calculate_overage
 
 
 def secret_value(value: str | SecretStr) -> str:
@@ -23,9 +22,10 @@ def secret_value(value: str | SecretStr) -> str:
 
 
 def plan_price_ids() -> dict[str, str]:
+    """Billing cycles of the single paid plan, keyed by cycle."""
     return {
-        "solo": settings.PADDLE_PRICE_ID_SOLO,
-        "studio": settings.PADDLE_PRICE_ID_STUDIO,
+        "monthly": settings.PADDLE_PRICE_ID_MONTHLY,
+        "yearly": settings.PADDLE_PRICE_ID_YEARLY,
     }
 
 
@@ -80,7 +80,9 @@ class InvalidWebhookPayloadError(Exception):
 SYNC_EVENTS = {
     "subscription.created",
     "subscription.activated",
+    "subscription.trialing",
     "subscription.updated",
+    "subscription.past_due",
     "subscription.paused",
     "subscription.resumed",
 }
@@ -104,7 +106,9 @@ class SubscriptionContext:
 
 @dataclass(slots=True)
 class PaymentFailedWebhook:
-    subscription_id: str
+    # None when the very first (checkout) payment is declined: no subscription
+    # exists yet, so there is nothing to mark past due.
+    subscription_id: str | None
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "PaymentFailedWebhook":
@@ -113,12 +117,7 @@ class PaymentFailedWebhook:
         if str(subscription_id).startswith("txn"):
             subscription_id = payload.get("subscription_id")
 
-        if not subscription_id:
-            raise InvalidWebhookPayloadError(
-                "Missing subscription_id in payment_failed payload."
-            )
-
-        return cls(subscription_id=subscription_id)
+        return cls(subscription_id=subscription_id or None)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -136,6 +135,8 @@ class SubscriptionWebhook:
     cancel_at: datetime | None
     canceled_at: datetime | None
     scheduled_change_present: bool = False
+    # Paddle's last-modified time for the subscription; orders events.
+    updated_at: datetime | None = None
 
     @staticmethod
     def _parse_datetime(value: str | None) -> datetime | None:
@@ -178,6 +179,7 @@ class SubscriptionWebhook:
             ),
             canceled_at=cls._parse_datetime(payload.get("canceled_at")),
             scheduled_change_present=scheduled_change_present,
+            updated_at=cls._parse_datetime(payload.get("updated_at")),
         )
 
 
@@ -190,6 +192,34 @@ def map_status(status: str | None) -> SubscriptionStatus:
     if not status:
         return SubscriptionStatus.TRIAL
     return STATUS_MAP.get(status.lower(), SubscriptionStatus.TRIAL)
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def is_stale(subscription: Subscription, version: datetime | None) -> bool:
+    """True when Paddle already gave us newer state than `version`."""
+    return bool(
+        version
+        and subscription.provider_updated_at
+        and _utc(version) < _utc(subscription.provider_updated_at)
+    )
+
+
+def mark_applied(subscription: Subscription, version: datetime | None) -> None:
+    if version and not is_stale(subscription, version):
+        subscription.provider_updated_at = version
+
+
+def set_status(subscription: Subscription, status: str, now: datetime) -> None:
+    """Change status, starting/clearing the payment grace clock as needed."""
+    if status == SubscriptionStatus.PAST_DUE.value:
+        if subscription.status != status or subscription.past_due_at is None:
+            subscription.past_due_at = now
+    else:
+        subscription.past_due_at = None
+    subscription.status = status
 
 
 async def get_user_by_id(user_id: str, db: AsyncSession):
@@ -265,6 +295,12 @@ async def resolve_subscription_context(
     )
 
 
+def _apply_paddle_trial(subscription: Subscription, data: "SubscriptionWebhook"):
+    # During a Paddle trial the current billing period *is* the trial.
+    if data.status == "trialing" and data.current_period_end:
+        subscription.trial_end = data.current_period_end
+
+
 def create_subscription(
     ctx: SubscriptionContext,
     data: SubscriptionWebhook,
@@ -274,7 +310,6 @@ def create_subscription(
         user_id=ctx.user.id,
         subscription_id=data.subscription_id,
         paddle_customer_id=data.customer_id,
-        status=ctx.status.value,
         price_id=data.price_id,
         plan_interval=data.plan_interval,
         current_period_start=data.current_period_start,
@@ -285,6 +320,8 @@ def create_subscription(
         updated_at=ctx.now,
     )
 
+    set_status(subscription, ctx.status.value, ctx.now)
+    _apply_paddle_trial(subscription, data)
     db.add(subscription)
 
     return subscription
@@ -306,7 +343,7 @@ def update_subscription(
         data.customer_id or subscription.paddle_customer_id
     )
 
-    subscription.status = ctx.status.value
+    set_status(subscription, ctx.status.value, ctx.now)
 
     subscription.price_id = data.price_id or subscription.price_id
     subscription.plan_interval = data.plan_interval or subscription.plan_interval
@@ -322,6 +359,7 @@ def update_subscription(
         subscription.cancel_at = data.cancel_at
     subscription.canceled_at = data.canceled_at or subscription.canceled_at
     subscription.updated_at = ctx.now
+    _apply_paddle_trial(subscription, data)
 
     return subscription
 
@@ -331,7 +369,7 @@ def cancel_subscription(
     ctx: SubscriptionContext,
     data: SubscriptionWebhook,
 ) -> Subscription:
-    subscription.status = SubscriptionStatus.CANCELED.value
+    set_status(subscription, SubscriptionStatus.CANCELED.value, ctx.now)
     subscription.cancel_at = None  # ✅ no longer pending, clear it
     subscription.canceled_at = (
         data.canceled_at
@@ -355,43 +393,44 @@ async def save(
         raise
 
 
-def _period_rolled_over(subscription: Subscription, data: SubscriptionWebhook) -> bool:
-    return bool(
-        subscription.current_period_start
-        and data.current_period_start
-        and data.current_period_start > subscription.current_period_start
-    )
-
-
 # =========================================================
 # EVENT HANDLERS
 # =========================================================
 
 
 # =========================== Subscription Created or Activated ============================== #
-async def handle_subscription_sync(payload: dict, db: AsyncSession):
+def _same_subscription(ctx: SubscriptionContext, data: SubscriptionWebhook) -> bool:
+    return bool(
+        ctx.subscription is not None
+        and data.subscription_id
+        and ctx.subscription.subscription_id == data.subscription_id
+    )
+
+
+async def handle_subscription_sync(
+    payload: dict, db: AsyncSession, occurred_at: datetime | None = None
+):
 
     try:
         # Extract values from the incoming Paddle payload
         data = SubscriptionWebhook.from_payload(payload)
         ctx = await resolve_subscription_context(data, db)
+        version = data.updated_at or occurred_at
 
-        if ctx.subscription is not None and _period_rolled_over(ctx.subscription, data):
-            overage = calculate_overage(ctx.subscription)
-            billed_ok = await bill_overage(ctx.subscription, overage)
-
-            if billed_ok:
-                ctx.subscription.submissions_used = 0
-            else:
-                log.warning(
-                    f"Overage charge failed for {ctx.subscription.subscription_id} — "
-                    f"leaving submissions_used unreset, will retry next sync"
-                )
+        if _same_subscription(ctx, data) and is_stale(ctx.subscription, version):
+            log.info(
+                f"Ignoring out-of-order Paddle event for {data.subscription_id}; newer state already applied"
+            )
+            return ctx.subscription
 
         if ctx.subscription is None:
             subscription = create_subscription(ctx, data, db)
         else:
+            if not _same_subscription(ctx, data):
+                # A different (repurchased) subscription starts a fresh history.
+                ctx.subscription.provider_updated_at = None
             subscription = update_subscription(ctx.subscription, ctx, data)
+        mark_applied(subscription, version)
 
         await save(db, subscription)
         log.info(
@@ -410,6 +449,7 @@ async def handle_subscription_sync(payload: dict, db: AsyncSession):
 async def handle_subscription_canceled(
     payload: dict,
     db: AsyncSession,
+    occurred_at: datetime | None = None,
 ):
 
     try:
@@ -424,11 +464,16 @@ async def handle_subscription_canceled(
                 data.subscription_id,
             )
             raise SubscriptionNotFoundError("Subscription not found for cancellation")
+        version = data.updated_at or occurred_at
+        if _same_subscription(ctx, data) and is_stale(ctx.subscription, version):
+            log.info(f"Ignoring out-of-order cancel for {data.subscription_id}")
+            return ctx.subscription
         subscription = cancel_subscription(
             ctx.subscription,
             ctx,
             data,
         )
+        mark_applied(subscription, version)
         await save(db, subscription)
         log.info(f"Subscription canceled {subscription.subscription_id}")
 
@@ -445,11 +490,12 @@ async def handle_subscription_canceled(
 async def handle_payment_failed(
     payload: dict,
     db: AsyncSession,
+    occurred_at: datetime | None = None,
 ):
     try:
         data = PaymentFailedWebhook.from_payload(payload)
         if not data.subscription_id:
-            log.warning("Payment_failed missing subscription_id")
+            log.info("Checkout payment declined before a subscription existed")
             return None
 
         result = await db.execute(
@@ -465,8 +511,14 @@ async def handle_payment_failed(
             )
             return None
 
-        subscription.status = SubscriptionStatus.PAST_DUE.value
-        subscription.updated_at = datetime.now(UTC)
+        if is_stale(subscription, occurred_at):
+            # e.g. the card was already updated and a newer event made it active.
+            log.info(f"Ignoring out-of-order payment failure for {data.subscription_id}")
+            return subscription
+        now = datetime.now(UTC)
+        set_status(subscription, SubscriptionStatus.PAST_DUE.value, now)
+        mark_applied(subscription, occurred_at)
+        subscription.updated_at = now
 
         await save(db, subscription)
 
@@ -490,22 +542,17 @@ async def handle_paddle_webhook(
     event_type: str,
     payload: dict,
     db: AsyncSession,
+    occurred_at: datetime | None = None,
 ):
     try:
         if event_type in SYNC_EVENTS:
-            return await handle_subscription_sync(
-                payload,
-                db,
-            )
+            return await handle_subscription_sync(payload, db, occurred_at)
 
         if event_type == "subscription.canceled":
-            return await handle_subscription_canceled(
-                payload,
-                db,
-            )
+            return await handle_subscription_canceled(payload, db, occurred_at)
 
         if event_type == "transaction.payment_failed":
-            return await handle_payment_failed(payload, db)
+            return await handle_payment_failed(payload, db, occurred_at)
 
         log.warning(f"Unhandled Paddle webhook: {event_type}")
 

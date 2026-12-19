@@ -1,11 +1,12 @@
 """Account presentation built from owned, persisted subscription data."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.models.user import Subscription
+from app.core.settings import settings
+from app.models.user import BILLING_GRACE_DAYS, Subscription
 from app.services.subscription import paddle_request, plan_from_price_id
 
 
@@ -24,11 +25,21 @@ def get_subscription_state(subscription: Subscription | None, now: datetime) -> 
     cancel_at = subscription.cancel_at if subscription else None
     trial_end = subscription.trial_end if subscription else None
     pending_cancel = bool(cancel_at and as_utc(cancel_at) > as_utc(now))
-    plan = plan_from_price_id(subscription.price_id) if subscription else "none"
+    past_due_at = subscription.past_due_at if subscription else None
+    grace_end = (
+        as_utc(past_due_at) + timedelta(days=BILLING_GRACE_DAYS)
+        if status == "past_due" and past_due_at
+        else None
+    )
+    billing_cycle = plan_from_price_id(subscription.price_id) if subscription else None
+    plan = "none" if not subscription else billing_cycle
+    if plan in {"monthly", "yearly"}:
+        plan = settings.PLAN_NAME
     if subscription and status == "trial" and not provider_id:
         plan = "trial"
     return {
         "current_plan": plan,
+        "billing_cycle": billing_cycle,
         "subscription_status": status,
         "sub_id": provider_id,
         "plan_interval": subscription.plan_interval if subscription else None,
@@ -42,7 +53,12 @@ def get_subscription_state(subscription: Subscription | None, now: datetime) -> 
         "trial_days_left": max(0, (as_utc(trial_end) - as_utc(now)).days)
         if status == "trial" and trial_end
         else None,
+        "trial_active": bool(
+            status == "trial" and trial_end and as_utc(trial_end) > as_utc(now)
+        ),
         "cancel_at": _format_date(cancel_at),
+        "grace_end": _format_date(grace_end),
+        "in_grace": bool(grace_end and grace_end > as_utc(now)),
         "canceled_at": _format_date(subscription.canceled_at) if subscription else None,
         "can_pause": bool(provider_id and status == "active" and not cancel_at),
         "can_resume": bool(provider_id and status == "paused" and not cancel_at),
@@ -98,3 +114,11 @@ async def get_account_billing_data(db, user) -> dict:
         except HTTPException:
             data["portal_unavailable"] = True
     return data
+
+
+async def get_subscription_state_for_user(db, user) -> dict:
+    """Subscription state without calling Paddle (cheap enough for every page)."""
+    subscription = await db.scalar(
+        select(Subscription).where(Subscription.user_id == user.id)
+    )
+    return get_subscription_state(subscription, datetime.now(UTC))

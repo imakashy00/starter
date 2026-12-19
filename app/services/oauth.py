@@ -9,12 +9,13 @@ oauth = OAuth()
 oauth.register(
     name="google",
     client_id=settings.GOOGLE_CLIENT_ID,
-    client_secret=settings.GOOGLE_CLIENT_SECRET,
+    client_secret=settings.GOOGLE_CLIENT_SECRET.get_secret_value(),
     server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
     client_kwargs={
         "scope": "openid email profile",
-        "prompt": "consent",
-        "access_type": "offline",
+        # Sign-in only: no Google API access after login, so no offline/refresh
+        # token and no forced consent screen; returning users just pick an account.
+        "prompt": "select_account",
     },
 )
 
@@ -24,6 +25,17 @@ def get_oauth_redirect_uri(request: Request, name: str = "auth_callback") -> str
     Constructs a consistent HTTPS redirect URI for Google OAuth callbacks.
     Guarantees matching scheme and host across authorization redirects and direct token exchanges.
     """
+    try:
+        path = request.app.url_path_for(name)
+    except Exception:
+        path = "/auth/callback"
+
+    # Production always uses the configured public URL, so the redirect URI
+    # matches the one registered in Google Cloud exactly (no www/Host-header
+    # variations) and cannot be influenced by request headers.
+    if settings.ENV == "production":
+        return f"{str(settings.BASE_URL).rstrip('/')}{path}"
+
     host = (
         request.headers.get("x-forwarded-host")
         or request.headers.get("host")
@@ -46,10 +58,5 @@ def get_oauth_redirect_uri(request: Request, name: str = "auth_callback") -> str
         if ("localhost" not in host and "127.0.0.1" not in host)
         else (request.headers.get("x-forwarded-proto") or request.url.scheme)
     )
-
-    try:
-        path = request.app.url_path_for(name)
-    except Exception:
-        path = "/auth/callback"
 
     return f"{scheme}://{host}{path}"

@@ -1,0 +1,34 @@
+{# Signed-in layout: sidebar (logo top-left, nav, account, sign out) + main.
+   Pages extend app_layout.html, which includes this. #}
+<aside id="sidebar" class="sidebar" data-open="false" aria-label="Sidebar">
+    <div class="sidebar-brand">
+        <a href="/" aria-label="{{ app_name }} dashboard">{% include 'partials/logo.html' %}</a>
+    </div>
+    <nav class="sidebar-nav" aria-label="App">
+        <a class="sidebar-link" href="/" {% if page == 'dashboard' %}aria-current="page"{% endif %}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9.5 12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" /></svg>
+            <span>Dashboard</span>
+        </a>
+        <a class="sidebar-link" href="/account" {% if page == 'account' %}aria-current="page"{% endif %}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21v-1a7 7 0 0 1 14 0v1" /></svg>
+            <span>Account</span>
+        </a>
+    </nav>
+    <div class="sidebar-footer">
+        <div class="sidebar-user">
+            <span class="avatar" aria-hidden="true">{{ (user.name or user.email)[:1]|upper }}</span>
+            <div class="sidebar-user-text">
+                <p class="truncate">{{ user.name or 'Your account' }}</p>
+                <small>{{ user.email }}</small>
+            </div>
+        </div>
+        <form id="logout-form" action="/logout" method="post" data-confirm="Sign out?" data-confirm-description="You'll need to sign in with Google again." data-confirm-label="Sign out">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <button type="submit" class="sidebar-link sidebar-link-danger">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></svg>
+                <span>Sign out</span>
+            </button>
+        </form>
+    </div>
+</aside>
+<div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>

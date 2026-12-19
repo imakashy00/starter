@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block body %}
+<div class="app-shell">
+    {% include 'partials/app_shell.html' %}
+    <div class="app-main">
+        <header class="topbar">
+            <button type="button" class="btn btn-ghost p-2" data-sidebar-toggle aria-controls="sidebar" aria-expanded="false" aria-label="Open menu">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+            </button>
+            <a href="/">{% include 'partials/logo.html' %}</a>
+        </header>
+        <main id="main" class="app-content" tabindex="-1">{% block content %}{% endblock %}</main>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,13 @@
+{% extends "_layout.html" %}{% from "_button.html" import button %}
+{% block body %}
+<p style="margin:0 0 16px;">Hi {{ name or "there" }},</p>
+{% if ended %}
+<p style="margin:0 0 16px;">Your {{ app_name }} subscription has ended. Your account and data are still here whenever you want to come back.</p>
+{{ button(base_url ~ "/account", "Resubscribe") }}
+{% else %}
+<p style="margin:0 0 16px;">Your {{ app_name }} subscription has been canceled{% if access_until %}. You'll keep access until <strong>{{ access_until }}</strong>, and you won't be charged again{% endif %}.</p>
+<p style="margin:0 0 16px;">Changed your mind? You can undo the cancellation from your account page before then.</p>
+{{ button(base_url ~ "/account", "Manage subscription") }}
+{% endif %}
+<p style="margin:0;">We'd love to hear why you left. Just reply to this email.</p>
+{% endblock %}

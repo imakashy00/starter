@@ -1,0 +1,63 @@
+# =============================================================================
+# Local development stack. See DOCKER_CHEATSHEET.md and `make help`.
+#
+#   db       Postgres 18, data kept in the `pgdata` volume
+#   app      FastAPI with auto-reload on http://localhost:8000
+#   migrate  one-off `alembic upgrade head`        (profile "tools")
+#
+# Production does NOT use this file: see deploy/.
+# =============================================================================
+
+name: starter-dev
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile.dev
+  image: starter-dev:latest
+  # All app settings/secrets come from your .env ...
+  env_file:
+    - path: ./.env
+      required: false
+  # ... except these, which must point at the containers, not at your machine.
+  environment:
+    DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/starter
+    BASE_URL: http://localhost:8000
+  volumes:
+    - .:/app
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: starter
+    volumes:
+      - pgdata:/var/lib/postgresql
+    # Loopback only, on 5433 so it never clashes with a Postgres on your machine.
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d starter"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    <<: *app
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    profiles: ["tools"]
+    command: ["alembic", "upgrade", "head"]
+
+volumes:
+  pgdata:

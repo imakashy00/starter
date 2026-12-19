@@ -1,0 +1,8 @@
+{% extends "_layout.html" %}{% from "_button.html" import button %}
+{% block body %}
+<p style="margin:0 0 16px;">Hi {{ name or "there" }},</p>
+<p style="margin:0 0 16px;">We couldn't process the latest payment for your {{ app_name }} subscription. Our payment provider will retry automatically.</p>
+{% if grace_end %}<p style="margin:0 0 16px;">You keep full access until <strong>{{ grace_end }}</strong>. Please update your payment method before then to avoid interruption.</p>{% endif %}
+{{ button(base_url ~ "/account", "Update payment method") }}
+<p style="margin:0;">If you've already updated your card, you can ignore this email.</p>
+{% endblock %}

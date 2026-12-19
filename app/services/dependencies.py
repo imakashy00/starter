@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.db import get_db
 from app.core.settings import settings
-from app.models.user import Project, User
+from app.models.user import User
 from app.schemas.error import AuthenticationError, TokenGenerationError
 from app.services import blacklist
 from app.services.auth import decode
@@ -86,7 +86,7 @@ async def refresh_tokens(db: AsyncSession, refresh_token: str):
     1. Decode and validate token signature/expiry
     2. Verify token type is "refresh"
     3. Check blacklist (revoked tokens)
-    4. Check whitelist (token still valid in Redis)
+    4. Check whitelist (token still valid)
     5. Rotate tokens (delete old, create new)
     """
     try:
@@ -144,7 +144,6 @@ async def current_user(
         return None
 
     user_id = payload.get("sub")
-    # ✅ Fix: Use async select with eager loading
     result = await db.execute(
         select(User).options(selectinload(User.subscription)).filter(User.id == user_id)
     )
@@ -154,25 +153,3 @@ async def current_user(
         raise HTTPException(status_code=401, detail="User not found")
 
     return user
-
-
-async def require_owned_project(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    user: Annotated[User | None, Depends(current_user)],
-    project_id: str | None = None,
-) -> None:
-    """Require ownership for routes that include a project path parameter."""
-    if project_id is None:
-        return
-    if user is None:
-        raise HTTPException(status_code=401, detail="Authentication required")
-    try:
-        project_uuid = UUID(project_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail="Project not found") from exc
-    project = await db.scalar(
-        select(Project.id).where(Project.id == project_uuid, Project.user_id == user.id)
-    )
-    if project is None:
-        # Deliberately use 404 so project identifiers are not an oracle.
-        raise HTTPException(status_code=404, detail="Project not found")

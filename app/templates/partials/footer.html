@@ -1,51 +1,14 @@
-<footer class="bg-white border-t border-gray-100 pt-12 pb-8 px-4">
-    <div class="container md:px-6">
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-8 mb-10">
-            <div class="col-span-2 md:col-span-1">
-                <div class="flex items-center gap-2 mb-3">
-                    <div class="w-7 h-7 rounded-md flex items-center justify-center text-brand">
-                        {% include 'partials/logo.html' %}
-                    </div>
-                    <span class="font-bold text-gray-900">Ytnotes</span>
-                </div>
-                <p class="text-sm text-gray-500 mb-4">YouTube videos to smart notes in seconds.</p>
-                <div class="flex gap-4 text-sm">
-                    <a href="https://twitter.com/imakashy00" target="_blank" rel="noopener"
-                        class="text-gray-400 hover:text-brand">Twitter</a>
-                    <a href="mailto:support@formdata.cloud" class="text-gray-400 hover:text-brand">Email</a>
-                </div>
-            </div>
-
-            <div>
-                <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-3">Product</h4>
-                <ul class="space-y-2 text-sm text-gray-500">
-                    <li><a href="/#features" class="hover:text-brand">Features</a></li>
-                    <li><a href="/#pricing" class="hover:text-brand">Pricing</a></li>
-                    <li><a href="/blogs" class="hover:text-brand">Blog</a></li>
-                    <li><a href="/#how-it-works" class="hover:text-brand">How It Works</a></li>
-                </ul>
-            </div>
-
-            <div>
-                <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-3">Support</h4>
-                <ul class="space-y-2 text-sm text-gray-500">
-                    <li><a href="/#faq" class="hover:text-brand">FAQ</a></li>
-                    <li><a href="/blogs/how-to-add-a-contact-form-to-a-static-html-website" class="hover:text-brand">HTML Forms Guide</a></li>
-                    <li><a href="mailto:support@formdata.cloud" class="hover:text-brand">Contact</a></li>
-                </ul>
-            </div>
-
-            <div>
-                <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-3">Legal</h4>
-                <ul class="space-y-2 text-sm text-gray-500">
-                    <li><a href="/privacy-policy" class="hover:text-brand">Privacy Policy</a></li>
-                    <li><a href="/terms-of-service" class="hover:text-brand">Terms of Service</a></li>
-                </ul>
-            </div>
+<footer class="footer">
+    <div class="container py-12 flex flex-col md:flex-row justify-between gap-6">
+        <div class="space-y-2">
+            {% include 'partials/logo.html' %}
+            <p>&copy; {{ current_year }} {{ app_name }}. All rights reserved.</p>
         </div>
-
-        <div class="border-t border-gray-100 pt-6 flex flex-col md:flex-row justify-between items-center gap-2">
-            <p class="text-gray-400 text-xs">&copy; <span id="yr"></span> Ytnotes. All rights reserved.</p>
-        </div>
+        <nav class="flex flex-wrap gap-6" aria-label="Footer">
+            <a href="/#pricing">Pricing</a>
+            <a href="/privacy-policy">Privacy Policy</a>
+            <a href="/terms-of-service">Terms of Service</a>
+            <a href="mailto:{{ support_email }}">Contact</a>
+        </nav>
     </div>
 </footer>

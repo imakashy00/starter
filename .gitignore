@@ -41,7 +41,7 @@ env/
 .env.local
 .env.*.local
 
-# Local dependency/browser/tokenizer caches
+# Local caches
 .cache/
 
 # Testing
@@ -79,14 +79,13 @@ Thumbs.db
 *.swp
 .~*
 
-# tailwind
-tailwindcss
-tailwindcss.exe
-akash
+# Local notes
 todo.md
-akash.json
-plan.md
-.env.example
 
-# Local scripts
-start_server.sh
+# Server-side secrets / artifacts, in case they're ever copied into the repo
+app.env
+release.env
+*.dump
+*.pem
+*.key
+deploy.log
