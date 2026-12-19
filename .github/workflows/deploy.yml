@@ -55,7 +55,7 @@ jobs:
     steps:
       # Download the repository code onto the runner.
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false   # don't leave the git token on disk
 
@@ -92,7 +92,7 @@ jobs:
       tag: ${{ github.sha }}                          # handed to the deploy job
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
