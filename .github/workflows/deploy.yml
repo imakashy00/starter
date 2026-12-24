@@ -150,7 +150,7 @@ jobs:
           cache-from: type=gha                        # reuses the build above → seconds
 
   # ---------------------------------------------------------------------------
-  # 3. Deploy: SSH to the VPS and run the rolling deploy for this commit
+  # 3. Deploy: SSH to the VPS and run the blue-green deploy for this commit
   # ---------------------------------------------------------------------------
   deploy:
     name: Deploy to VPS
@@ -188,7 +188,7 @@ jobs:
       # - The job's GITHUB_TOKEN goes over SSH on stdin (never in the command line
       #   or logs). The server uses it once to pull the private image; it expires
       #   when this job finishes.
-      - name: Run rolling deploy on the VPS
+      - name: Run blue-green deploy on the VPS
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT }}

@@ -8,6 +8,11 @@
 #     edits on your machine are picked up instantly by `uvicorn --reload`
 #   - the virtualenv lives at /opt/venv, outside /app, so the bind mount (and
 #     a host .venv with macOS binaries) can never shadow it
+#
+# Saving data: nothing to change here. /app IS your repo folder (bind mount), so
+# files the app writes there (e.g. ./logs) stay on your machine, and Postgres
+# keeps its data in the `pgdata` volume. Files written outside /app are lost when
+# the container is removed. See DOCKER_CHEATSHEET.md, "Keeping your data".
 # =============================================================================
 
 FROM ghcr.io/astral-sh/uv:0.11.11 AS uv

@@ -6,7 +6,7 @@ RUN     := $(COMPOSE) run --rm
 
 .DEFAULT_GOAL := help
 .PHONY: help up down restart build logs ps shell test migrate revision \
-        downgrade history db-check psql db-reset add lock secrets
+        downgrade history db-check psql db-backup db-restore db-reset add lock secrets
 
 help: ## List commands
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*## "}{printf "  \033[36m%-11s\033[0m %s\n",$$1,$$2}'
@@ -57,6 +57,17 @@ db-check: ## Current revision + do models match the DB?
 
 psql: ## psql into the dev database
 	$(COMPOSE) exec db psql -U postgres -d starter
+
+db-backup: ## Save the dev database to backups/*.dump
+	@mkdir -p backups
+	@f="backups/dev-$$(date +%Y%m%d-%H%M%S).dump"; \
+	if $(COMPOSE) exec -T db pg_dump -U postgres -d starter -Fc > "$$f"; \
+	then echo "Saved $$f"; else rm -f "$$f"; echo "Backup failed (is the db running? make up)"; exit 1; fi
+
+db-restore: ## Replace dev data with a backup: make db-restore f=backups/x.dump
+	@test -f "$(f)" || (echo 'usage: make db-restore f=backups/<file>.dump'; exit 1)
+	@read -p "Overwrite the dev database with $(f)? [y/N] " a && [ "$$a" = y ]
+	$(COMPOSE) exec -T db pg_restore -U postgres -d starter --clean --if-exists --no-owner --single-transaction < "$(f)"
 
 db-reset: ## DELETE the dev database volume (asks first)
 	@read -p "Delete ALL data in the dev database? [y/N] " a && [ "$$a" = y ]

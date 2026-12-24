@@ -11,8 +11,8 @@
 | DNS / CDN / WAF | Cloudflare (proxied, orange cloud) |
 | Server | 1 VPS (any provider: Hetzner, DigitalOcean, Linode, ...), Ubuntu 24.04 LTS, **≥ 2 GB RAM** |
 | Login / deploy user | `deploy` |
-| App runtime | Docker: 2 containers (`app-1` :8001, `app-2` :8002), 2 uvicorn workers each |
-| Reverse proxy | Nginx on the host (TLS, load balancing, rate limiting, headers) |
+| App runtime | Docker, blue-green: 1 live container with 1 uvicorn worker (`app-blue` :8001 **or** `app-green` :8002); both run only during a deploy |
+| Reverse proxy | Nginx on the host (TLS, blue-green switch, rate limiting, headers) |
 | Database | **Neon** (managed Postgres), brand-new empty DB |
 | Image registry | GitHub Container Registry `ghcr.io/<owner>/<repo>` (private) |
 | CI/CD | `.github/workflows/deploy.yml`: test → build → smoke test → push → deploy |
@@ -59,8 +59,9 @@
  │                                                                       │
  │ Nginx :443  ── checks Cloudflare client cert, real visitor IP,        │
  │   │            rate limits, security headers, blocks scanners         │
- │   ├──► 127.0.0.1:8001  app-1 (Docker, read-only, non-root)            │
- │   └──► 127.0.0.1:8002  app-2 (Docker, read-only, non-root)            │
+ │   ├──► 127.0.0.1:8001  app-blue   (Docker, read-only, non-root)       │
+ │   └─ ─ 127.0.0.1:8002  app-green  (exists only during a deploy;       │
+ │                                    the two swap roles each time)      │
  │                 │                                                     │
  └─────────────────┼─────────────────────────────────────────────────────┘
                    ▼  TLS
@@ -69,12 +70,37 @@
  git push main ─► GitHub Actions: tests ─► build image ─► smoke test ─► push ghcr.io
                                    └─► SSH (forced command) ─► deploy.sh:
                                        pull ─► pg_dump backup ─► alembic upgrade ─►
-                                       replace app-1 (wait healthy) ─► replace app-2
+                                       start idle colour (wait healthy) ─►
+                                       switch Nginx ─► drain ─► remove old one
 ```
 
-**Why two containers:** while one restarts during a deploy, Nginx retries
-requests on the other, so deploys cause zero downtime. It also keeps the site
-up if one container crashes.
+**Blue-green deploys:** one container serves all traffic. A deploy:
+1. starts the other colour with the new image, next to the live one;
+2. waits for its Docker healthcheck, while visitors still use the old one;
+3. switches Nginx to it and asks the running Nginx to confirm the switch;
+4. keeps the old container 15 more seconds for requests in progress, checks the
+   new one again (if it fails, traffic goes straight back), then removes the old one.
+
+If the new version never becomes healthy, it is removed and visitors notice nothing.
+
+**The trade-off:** between deploys there is no second container. If the app
+crashes, Docker restarts it, but the site returns 502 for the few seconds that
+takes. A process that hangs without exiting is marked `unhealthy` but **not**
+restarted by Docker, so set up the uptime monitor in §16.
+
+**Memory:** one worker of this app uses about 100 MB idle (measured on a laptop;
+check yours with `docker stats --no-stream`). Each container is capped at 512 MB,
+so a deploy can briefly need up to twice that.
+
+**Why the deploy user can't edit Nginx:** switching needs root, so it goes through
+a small root-owned script, `starter-switch`. Sudo allows it with three fixed
+arguments only (`blue`, `green`, `check`), so `deploy.sh` can't write Nginx config
+or send traffic to another address (§11.5).
+
+**Why not `docker-rollout`:** it scales a service up and down but doesn't switch
+Nginx. It expects Traefik or nginx-proxy, which read the Docker socket (that is
+root-equivalent access) from an internet-facing process. Listing both ports in
+Nginx instead would send real requests to a container that is still booting.
 
 ---
 
@@ -144,7 +170,7 @@ records (they don't point at the VPS, so they're fine).
 
 1. Your provider → create a server → **Ubuntu 24.04 LTS**, region close to your users
    **and** to your Neon region (same continent at least: every DB query crosses that link).
-2. Plan: **Shared CPU, 2 GB** minimum (two app containers + Nginx + Docker).
+2. Plan: **Shared CPU, 2 GB** minimum (two app containers during a deploy + Nginx + Docker).
 3. **Root password:** a long generated one (stored in your password manager).
    You should never need it after today, except in the provider's rescue console.
 4. **SSH Keys:** add your personal public key here (from §4.1) so even the first
@@ -349,6 +375,11 @@ That's why every port in `docker-compose.yml` is published as
 `127.0.0.1:PORT:8000`: loopback-only ports are unreachable from outside no
 matter what Docker does. **Never change them to a bare `PORT:8000`.**
 
+This needs **Docker 28.0 or newer**. In older versions, other machines on the same
+network segment could reach ports published on `127.0.0.1`
+([Docker docs](https://docs.docker.com/engine/network/port-publishing/)).
+§10 installs a current version; check with `docker version --format '{{.Server.Version}}'`.
+
 ---
 
 ## 7. Fail2Ban
@@ -446,14 +477,32 @@ EOF
 sudo sysctl --system >/dev/null && echo applied
 ```
 
-**Swap** (a safety net for traffic spikes, not a substitute for RAM):
+**Swap** (a safety net for traffic spikes and `docker pull`, not a substitute for RAM):
+
+The script `deploy/scripts/setup-swap.sh` (in the repo) creates a 2 GB swap file. It
+changes nothing if swap is already active, never overwrites an existing `/swapfile`,
+keeps at least 5 GB of disk free, and undoes its own work if a step fails.
+
+From your laptop:
 ```bash
-sudo fallocate -l 2G /swapfile
-sudo chmod 600 /swapfile
-sudo mkswap /swapfile && sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-free -h
+scp -P <SSH_PORT> deploy/scripts/setup-swap.sh deploy@<VPS_IP>:/tmp/
 ```
+On the server:
+```bash
+sudo install -m 750 -o root -g root /tmp/setup-swap.sh /usr/local/sbin/setup-swap.sh
+sudo /usr/local/sbin/setup-swap.sh --check   # checks only, changes nothing
+sudo /usr/local/sbin/setup-swap.sh           # 2 GB; append 1 for 1 GB on a small disk
+free -h                                      # the Swap line should show the new size
+```
+
+To remove it later, at a quiet time (`swapoff` moves swapped data back into RAM, so
+`available` in `free -h` must be larger than the swap `used`):
+```bash
+sudo swapoff /swapfile \
+  && sudo sed -i.bak '\#^/swapfile[[:space:]]#d' /etc/fstab \
+  && sudo rm /swapfile
+```
+
 If swap is *constantly* in use under normal load, resize the VPS.
 
 ---
@@ -554,12 +603,34 @@ sudo ln -sf /etc/nginx/sites-available/starter /etc/nginx/sites-enabled/starter
 rm -rf /tmp/nginx-starter
 ```
 
+**The blue-green switch** (Nginx won't start without `starter-active.conf`):
+```bash
+# on your laptop, from the repo root
+scp -P <SSH_PORT> deploy/scripts/starter-switch.sh deploy/sudoers-starter-switch deploy@<VPS_IP>:/tmp/
+```
+```bash
+# on the VPS
+sudo install -m 755 -o root -g root /tmp/starter-switch.sh /usr/local/sbin/starter-switch
+
+# Which container is live. Start on blue; after this only starter-switch writes it.
+[ -e /etc/nginx/starter-active.conf ] \
+  || echo 'server 127.0.0.1:8001;' | sudo tee /etc/nginx/starter-active.conf
+
+# Sudo rule: check the syntax BEFORE installing. A broken sudoers file locks you out of sudo.
+sudo visudo -cf /tmp/sudoers-starter-switch \
+  && sudo install -m 440 -o root -g root /tmp/sudoers-starter-switch /etc/sudoers.d/starter-switch
+rm -f /tmp/starter-switch.sh /tmp/sudoers-starter-switch
+```
+`starter-switch` must stay owned by root and writable only by root: whoever can
+edit it is root. That's why it lives in `/usr/local/sbin`, not `/opt/starter`.
+
 ### 11.6 Cloudflare IPs → UFW + Nginx, then start
 ```bash
 sudo /usr/local/sbin/cloudflare-ips.sh        # writes conf.d/cloudflare-realip.conf + UFW rules
 sudo systemctl enable --now cloudflare-ips.timer
 sudo nginx -t && sudo systemctl reload nginx
 sudo ufw status numbered | head -30            # SSH + many "cloudflare" rules
+sudo -k; sudo -n /usr/local/sbin/starter-switch check   # → OK, without asking for a password
 ```
 Then set Cloudflare **SSL/TLS → Full (strict)**.
 
@@ -572,10 +643,19 @@ Nginx. That's expected.
 - **mTLS**: only Cloudflare (your zone) can connect.
 - **Real IP** from `CF-Connecting-IP`, trusted only from Cloudflare ranges; forwarded to the app (rate limiting uses it).
 - Rate limits: 20 req/s per IP generally (burst 40), **10/min on `/auth`**, 30 concurrent connections per IP.
-- 12 MB upload limit (app limit is 10 MB).
+- Request bodies up to 2 MB (`client_max_body_size`).
 - Blocks dotfiles (`/.env`, `/.git`) and common scanner paths.
 - Security headers: HSTS, CSP, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, COOP.
-- Load balancing across app-1/app-2 with instant retry on the other one during deploys.
+- Sends traffic to exactly one container, named in `/etc/nginx/starter-active.conf`.
+- `127.0.0.1:8099` (loopback only) reports which container the running Nginx uses; the deploy relies on it.
+
+> **How "zero" is zero downtime?** The new version is healthy before it gets traffic,
+> and the old one finishes its requests. One tiny gap remains, as with any Nginx
+> reload: a request sent on an idle connection at the exact moment Nginx closes it can
+> fail. Cloudflare
+> holds such connections. Nginx 1.27.4+ closes this gap with
+> `keepalive_min_timeout 10s;` in `00-hardening.conf`. Ubuntu 24.04 ships 1.24,
+> which doesn't know that directive and won't start with it, so it isn't in the repo config.
 
 ---
 
@@ -594,7 +674,7 @@ Nginx. That's expected.
    ```
    (The app removes `sslmode` for asyncpg and enforces TLS itself for `neon.tech` hosts; Alembic uses it as-is.)
 
-**Connection budget:** 2 containers × 2 workers × (`DB_POOL_SIZE` 5 + `DB_MAX_OVERFLOW` 5) = 40 max, well within Neon's limit.
+**Connection budget:** 1 container × 1 worker × (`DB_POOL_SIZE` 5 + `DB_MAX_OVERFLOW` 5) = 10 max, or 20 during a deploy while both colours run. Well within Neon's limit.
 
 **Optional hardening:** Neon's **IP Allow** (paid plans) → allow only `<VPS_IP>`
 and your home IP. Also check Neon's **point-in-time restore** window for your plan.
@@ -614,8 +694,8 @@ unset DATABASE_URL
 From then on, every deploy runs `alembic upgrade head` automatically, after a backup.
 
 > Write future migrations to be **backward compatible** (add columns as nullable,
-> drop columns one release later). During a rolling deploy the old container
-> briefly runs against the new schema, and a rollback (`deploy.sh rollback`)
+> drop columns one release later). During a deploy the old container keeps
+> serving against the new schema, and a rollback (`deploy.sh rollback`)
 > doesn't revert migrations.
 
 ---
@@ -649,8 +729,25 @@ printf 'IMAGE=ghcr.io/<owner>/<repo>\nTAG=\nPREVIOUS_TAG=\n' > /opt/starter/rele
 chmod 600 /opt/starter/release.env
 ```
 > When you change `deploy/docker-compose.prod.yml` or `deploy/deploy.sh` in the
-> repo, re-run the two `scp` commands. CI deliberately can't modify files on the
+> repo, re-run the two `scp` commands (for `starter-switch.sh`, §11.5). CI deliberately can't modify files on the
 > server; its key can only run `deploy <sha>`.
+
+**What survives a restart, deploy or reboot**
+
+| Data | Where | Survives? |
+|---|---|---|
+| Database | Neon, plus dumps in `/opt/starter/backups/` | yes |
+| Secrets | `/opt/starter/app.env` | yes |
+| App error log (`/app/logs/app.log`) | `starter-logs-blue` / `-green` volumes | yes |
+| `docker logs` output | with the container | restart and reboot: yes. Next deploy: **no** |
+| `/tmp`, in-memory state | RAM | **no** |
+
+Compose creates the volumes by itself. Never run `docker compose down -v` or
+`docker volume prune -a` here. To save another directory (e.g. uploads), see "Keeping
+your data" in `DOCKER_CHEATSHEET.md`.
+
+> **Server set up before the log volumes existed?** Copy the new `docker-compose.yml`
+> (first `scp` command above). Each colour starts using its volume at its next deploy.
 
 ### 13.2 `app.env`
 Generate secrets (run once per secret; **SESSION_SECRET and JWT_SECRET must differ**):
@@ -775,6 +872,7 @@ and **Dependabot alerts** (`.github/dependabot.yml` in the repo opens weekly upd
 ### 15.1 Before pushing, check:
 - [ ] DNS proxied, Cloudflare **Full (strict)** + **Authenticated Origin Pulls** on
 - [ ] Nginx running (`https://example.com` → 502 is fine at this point)
+- [ ] `sudo -n /usr/local/sbin/starter-switch check` prints OK (§11.5)
 - [ ] Neon database created and `DATABASE_URL` in `app.env` (the first deploy creates the tables)
 - [ ] `/opt/starter/{docker-compose.yml,deploy.sh,app.env,release.env}` in place
 - [ ] CI key in `authorized_keys` with the forced command, 5 secrets in the `production` environment
@@ -789,7 +887,7 @@ Watch **Actions → CI/CD**: `Tests` → `Build & push image` → `Deploy to VPS
 ### 15.3 Verify
 ```bash
 curl -s https://example.com/health           # → OK
-ssh starter '/opt/starter/deploy.sh status'
+ssh starter '/opt/starter/deploy.sh status'   # LIVE=green after the first deploy (Nginx starts on blue)
 ```
 Open the site and sign in with Google (you should get the welcome email). On `/account`, buy a plan in sandbox with test card `4242 4242 4242 4242`, then try switching interval, pausing, resuming, canceling and undoing. Send a test email to `SUPPORT_EMAIL` and check it's forwarded to `SUPPORT_FORWARD_TO`.
 
@@ -805,7 +903,7 @@ Open the site and sign in with Google (you should get the welcome email). On `/a
   `https://example.com/webhook/resend`, and put its signing secret in `RESEND_WEBHOOK_SECRET`.
 - **DMARC:** add `_dmarc` TXT `v=DMARC1; p=quarantine; rua=mailto:<you>` once mail works.
 
-After editing `app.env`, apply it with a rolling restart (§18).
+After editing `app.env`, apply it with a zero-downtime restart (§18).
 
 ### 15.5 GHCR package
 After the first successful push, GitHub → your profile → **Packages → <repo> →
@@ -825,8 +923,9 @@ errors in the logs/Sentry.)
 
 **On the server:**
 ```bash
-docker ps --format 'table {{.Names}}\t{{.Status}}'      # "(healthy)" on both
-docker logs -f --since 10m starter-app-1
+/opt/starter/deploy.sh status                          # live colour; one container, "(healthy)"
+docker stats --no-stream                                # memory per container
+docker logs -f --since 10m "$(docker ps -q --filter name=starter-app-)"
 sudo tail -f /var/log/nginx/starter.error.log
 ```
 
@@ -877,10 +976,14 @@ All as `deploy` in `/opt/starter` (`cd /opt/starter`).
 |---|---|
 | What's running | `./deploy.sh status` |
 | Deploy log | `tail -50 deploy.log` |
-| App logs | `docker logs -f --tail 100 starter-app-1` |
-| Roll back to previous release | `./deploy.sh rollback` (DB migrations are *not* reverted) |
+| App logs | `docker logs -f --tail 100 starter-app-blue` (or `-green`; `status` shows which is live). A container's logs are deleted with it on the next deploy |
+| Saved error log (survives deploys) | `docker exec starter-app-blue tail -n 50 /app/logs/app.log` (or `-green`) |
+| Error log of the colour that isn't running | `docker run --rm -v starter-logs-green:/logs:ro postgres:18-alpine tail -n 50 /logs/app.log` (or `-blue`) |
+| Roll back to previous release | `./deploy.sh rollback` (same blue-green swap, no downtime; DB migrations are *not* reverted) |
+| Which container is live | `sudo starter-switch check` |
+| Move traffic by hand (both containers running) | `sudo starter-switch blue` or `green` |
 | Deploy a specific commit by hand | `docker login ghcr.io` (classic PAT, `read:packages` only), `./deploy.sh deploy <full-sha>`, `docker logout ghcr.io` |
-| Rolling restart (e.g. after editing `app.env`) | `SKIP_BACKUP=1 ./deploy.sh deploy "$(sed -n 's/^TAG=//p' release.env)"` |
+| Zero-downtime restart (e.g. after editing `app.env`) | `SKIP_BACKUP=1 ./deploy.sh deploy "$(sed -n 's/^TAG=//p' release.env)"` |
 | Manual backup | `./deploy.sh backup` |
 | Run a one-off command in the app image | `docker compose --env-file release.env run --rm migrate alembic current` |
 | Nginx reload | `sudo nginx -t && sudo systemctl reload nginx` |
@@ -890,6 +993,21 @@ All as `deploy` in `/opt/starter` (`cd /opt/starter`).
 
 Rolling back **code** through git (preferred over leaving the server diverged):
 `git revert <bad-sha> && git push`. CI deploys the revert.
+
+### Moving an existing server from two containers (app-1/app-2) to blue-green
+
+Once only, in this order, so the site stays up. Pick a quiet moment and pause pushes to `main`.
+1. Copy the new `docker-compose.yml` and `deploy.sh` (the `scp` and `chmod` commands in
+   §13.1; **skip** the `printf … release.env` line, or you lose the rollback info).
+2. Do all of §11.5 (new Nginx files, `starter-switch`, sudo rule), then
+   `sudo nginx -t && sudo systemctl reload nginx`. All traffic now goes to `app-1` on port 8001.
+3. Check it: `sudo -n /usr/local/sbin/starter-switch check` → `127.0.0.1:8001`.
+4. Free port 8002: `sleep 30; docker stop starter-app-2 && docker rm starter-app-2`
+5. Deploy: push to `main`, or use the zero-downtime restart above. This starts `starter-app-green`.
+6. When `./deploy.sh status` says `LIVE=green`, wait 30 seconds, then free port 8001:
+   `docker stop starter-app-1 && docker rm starter-app-1`
+
+Don't skip step 6: until port 8001 is free, the next deploy can't start blue.
 
 ---
 
@@ -908,9 +1026,26 @@ it must send exactly `deploy <sha>`.
 **`Migrations failed. Old version is still serving`**: read the Alembic error
 in the Actions log or `deploy.log`; the site is untouched. Fix the migration and push again.
 
-**`Health check failed … rolled back`**: the new image didn't become healthy;
-the log tail is printed in the Actions output. Usually a missing `app.env`
-variable or a production-secrets check. Both containers are back on the previous release.
+**`… did not become healthy`**: the new container was removed and the old one kept
+serving all along. The log tail is printed in the Actions output. Usually a missing
+`app.env` variable or a production-secrets check.
+
+**`starter-switch is not ready`**: nothing was changed. Run `sudo starter-switch check`
+to see why. `sudo: a password is required` in the log means the rule in
+`/etc/sudoers.d/starter-switch` is missing (§11.5).
+
+**`Nginx is using … but starter-active.conf disagrees`**: a switch was cut off (e.g. a
+reboot at that moment). See which container runs (`docker ps`), then run
+`sudo starter-switch blue` or `green` to match it.
+
+**`Traffic was not moved`**: the switch was undone and the old version is still
+serving. Check `sudo nginx -t` and `sudo journalctl -u nginx -n 50`.
+
+**`stopped answering after the switch. Moving traffic back`**: the new version passed its
+healthcheck but failed under real traffic. The old one is serving again; read the log tail above that line.
+
+**`port is already allocated`**: something else holds 8001 or 8002, often a leftover
+`starter-app-1`/`-2` (see the migration steps in §18). `docker ps -a` shows it.
 
 **Cloudflare 526 (invalid SSL certificate)**: origin cert missing/mismatched or
 mode isn't Full (strict) with an Origin CA cert. Check `/etc/ssl/cloudflare/`.
@@ -920,7 +1055,8 @@ mode isn't Full (strict) with an Origin CA cert. Check `/etc/ssl/cloudflare/`.
 **Cloudflare 521/522**: UFW doesn't allow Cloudflare (run
 `sudo /usr/local/sbin/cloudflare-ips.sh`) or Nginx is down (`sudo systemctl status nginx`).
 
-**502 from Nginx**: both containers down. `docker ps -a`, `docker logs starter-app-1`.
+**502 from Nginx**: the live container is down. `./deploy.sh status`, then `docker logs starter-app-blue` (or `-green`).
+Start it again with `docker start <name>`, or run `./deploy.sh rollback`.
 
 **Every POST returns 403 "Security check failed"**: Nginx must send
 `Host` and `X-Forwarded-Proto: https` (it does via `starter-proxy.conf`), and
@@ -932,7 +1068,7 @@ didn't bypass Nginx.
 
 **Browser console: "Refused to load … Content Security Policy"**: the CSP is set
 by the app. Add that origin to the matching directive in `app/core/security.py`
-and deploy. (Emergency switch: `CSP_ENABLED=false` in `app.env` + rolling restart.)
+and deploy. (Emergency switch: `CSP_ENABLED=false` in `app.env` + zero-downtime restart, §18.)
 
 
 ---
@@ -949,7 +1085,8 @@ and deploy. (Emergency switch: `CSP_ENABLED=false` in `app.env` + rolling restar
 - [ ] Fail2Ban on SSH with incremental bans
 - [ ] Unattended security upgrades (incl. Docker) + auto-reboot window
 - [ ] sysctl hardening applied; swap configured
-- [ ] Docker: official repo, `live-restore`, `no-new-privileges`, log rotation
+- [ ] `starter-switch` and its sudoers file owned by root, not writable by others; no wildcards in the rule
+- [ ] Docker: 28.0 or newer, official repo, `live-restore`, `no-new-privileges`, log rotation
 - [ ] Containers: non-root, read-only rootfs, `cap_drop: ALL`, memory/pid limits, ports bound to 127.0.0.1
 - [ ] Cloudflare: proxied records only, Full (strict), Authenticated Origin Pulls, min TLS 1.2, Bot Fight, WAF, `/auth` rate-limit rule
 - [ ] Nginx: `server_tokens off`, unknown hosts rejected, rate limits, body limit, security headers, scanners blocked (CSP comes from the app)
@@ -964,5 +1101,5 @@ and deploy. (Emergency switch: `CSP_ENABLED=false` in `app.env` + rolling restar
 - **Weekly:** glance at Actions runs, `deploy.log`, `docker ps` health, Nginx error log; merge Dependabot PRs that pass CI.
 - **Monthly:** `sudo apt update && apt list --upgradable` (major upgrades aren't automatic); `sudo fail2ban-client status sshd`; `df -h`; confirm nightly backups exist and are non-zero.
 - **Quarterly:** test a restore into a Neon branch; rotate the CI SSH key (§4.2 + §14.1 + secret); review Resend/Paddle key scopes; review who has access to the GitHub repo and Cloudflare.
-- **Yearly / when staff or devices change:** rotate `SESSION_SECRET`/`JWT_SECRET` (logs everyone out), DB password (Neon → reset password → update `app.env` → rolling restart), Paddle/Resend keys and the Google OAuth client secret.
+- **Yearly / when staff or devices change:** rotate `SESSION_SECRET`/`JWT_SECRET` (logs everyone out), DB password (Neon → reset password → update `app.env` → zero-downtime restart), Paddle/Resend keys and the Google OAuth client secret.
 - **After any sshd change:** `sudo sshd -t`, then test login from a new terminal **before** closing the current one.

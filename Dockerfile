@@ -85,8 +85,24 @@ COPY main.py alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
 
-# The logger writes errors to /app/logs/app.log, so this is the only directory
-# the app user may write to. In production docker-compose also mounts a tmpfs here.
+# ---- Data that must survive ------------------------------------------------
+# Anything written inside a container is deleted with the container, and every
+# deploy replaces it. To keep files, mount a volume over their directory:
+#
+#                 local (Dockerfile.dev + compose.yaml)   VPS (this file + docker-compose.prod.yml)
+#   database      `pgdata` volume                         Neon, outside Docker
+#   /app/logs     ./logs in the repo (bind mount)         `starter-logs-blue` / `-green` volumes
+#   settings      .env                                    /opt/starter/app.env
+#
+# The directory must exist here and belong to `app`: a new, empty named volume
+# copies its owner from the image. Without the chown it would be root's, and the
+# app could not write to it.
+#
+# There is no VOLUME instruction on purpose. It creates unnamed volumes that a
+# new container does not re-use, so the data would still look lost.
+#
+# To save another directory (e.g. uploads in /app/data), add it to both commands
+# below and mount a volume in compose: DOCKER_CHEATSHEET.md, "Keeping your data".
 RUN mkdir -p /app/logs && chown app:app /app/logs
 
 # PATH: use the venv's python/uvicorn/alembic by default.
@@ -98,7 +114,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp \
-    WEB_CONCURRENCY=2
+    WEB_CONCURRENCY=1
 
 # Everything from here on (including the running app) uses the unprivileged user.
 USER app
@@ -107,7 +123,7 @@ USER app
 EXPOSE 8000
 
 # Docker marks the container healthy/unhealthy using the app's /health route.
-# The deploy script waits for "healthy" before moving on to the next container.
+# The deploy script waits for "healthy" before sending traffic to it.
 # Python's urllib is used because the slim image has no curl.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
   CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]

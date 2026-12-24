@@ -8,7 +8,7 @@ A production-ready SaaS starter:
 - **Billing:** [Paddle](https://paddle.com) · one plan, monthly or yearly · 15-day free trial (no card) · checkout, plan switching, pause/resume, cancel/undo, customer portal, failed-payment grace period
 - **Email:** [Resend](https://resend.com) · welcome, payment-failed and cancellation emails · inbound support-mail webhook (forward + auto-reply)
 - **Optional:** usage-based limits (credits/quota ledger) in a single file, `app/services/usage.py`
-- **Ops:** Docker (dev + hardened production image) · GitHub Actions CI/CD · zero-downtime deploys on a VPS behind Cloudflare
+- **Ops:** Docker (dev + hardened production image) · GitHub Actions CI/CD · blue-green, zero-downtime deploys on a VPS behind Cloudflare
 
 ## Quick start
 
@@ -50,7 +50,7 @@ app/
   static/css/app.css         the design system (tokens → utilities → components)
   static/js/                 app.js (htmx CSRF, toasts, confirm dialog, sidebar), account-billing.js
 alembic/                     migrations (0001_initial = the whole schema)
-deploy/                      production compose, deploy script, reverse proxy config
+deploy/                      production compose, blue-green deploy script, Nginx config + switch helper
 ```
 
 ## Making it yours

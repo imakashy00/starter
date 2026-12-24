@@ -1,0 +1,5 @@
+# /etc/sudoers.d/starter-switch  (root:root, mode 440)
+# Lets deploy.sh move traffic between blue and green without a password.
+# Exact commands only. Never add wildcards: in sudoers, "*" also matches spaces,
+# so it would allow extra arguments.
+deploy ALL=(root) NOPASSWD: /usr/local/sbin/starter-switch blue, /usr/local/sbin/starter-switch green, /usr/local/sbin/starter-switch check

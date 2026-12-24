@@ -86,6 +86,10 @@ todo.md
 app.env
 release.env
 *.dump
+
+# Local data and database backups
+/data/
+/backups/
 *.pem
 *.key
 deploy.log

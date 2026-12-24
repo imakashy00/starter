@@ -37,6 +37,11 @@ Dockerfile
 *.md
 logs
 *.log
+
+# Local data and database dumps
+data
+backups
+*.dump
 .DS_Store
 .idea
 .vscode

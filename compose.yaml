@@ -23,6 +23,7 @@ x-app: &app
   environment:
     DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/starter
     BASE_URL: http://localhost:8000
+  # Your repo folder is /app, so files the app writes there stay on your machine.
   volumes:
     - .:/app
   depends_on:
@@ -36,6 +37,8 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: starter
+    # Survives stop, down and rebuilds. Only `down -v` / `make db-reset` (or
+    # deleting the volume) removes it. Postgres 18 needs this path, without /data.
     volumes:
       - pgdata:/var/lib/postgresql
     # Loopback only, on 5433 so it never clashes with a Postgres on your machine.

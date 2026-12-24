@@ -1,10 +1,14 @@
 # =============================================================================
 # Production stack on the VPS. Lives at /opt/starter/docker-compose.yml
 #
-#   app-1  →  127.0.0.1:8001 ┐
-#                            ├── Nginx (on the host) load-balances these two
-#   app-2  →  127.0.0.1:8002 ┘
-#   migrate → one-off `alembic upgrade head`, only run by deploy.sh
+# Blue-green: ONE app container runs; the other exists only during a deploy.
+#   app-blue   →  127.0.0.1:8001 ┐
+#                                ├── Nginx (on the host) uses exactly one of these
+#   app-green  →  127.0.0.1:8002 ┘
+#   migrate    →  one-off `alembic upgrade head`, only run by deploy.sh
+#
+# deploy.sh starts and stops the containers. Every service has a profile, so a
+# bare `docker compose up` starts nothing by accident.
 #
 # The database is Neon (managed Postgres), so there is no db service here.
 #
@@ -30,22 +34,21 @@ x-app: &app
     # Force production mode regardless of what app.env says. This disables
     # /docs and makes the app refuse to boot with default secrets.
     ENV: production
-    # uvicorn worker processes per container. 2 containers x 2 workers fits a
-    # 2 GB VPS; lower to 1 if memory is tight.
-    WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+    # uvicorn worker processes. 1 uses the least memory (roughly 100 MB each).
+    # For more throughput, raise the 1 below (and check mem_limit). Setting it in
+    # app.env has no effect: this block wins.
+    WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
 
   # Bring the container back after a crash or VPS reboot (unless you stopped it).
   restart: unless-stopped
 
   # --- Container hardening -----------------------------------------------
   # Root filesystem is read-only: an attacker who gets code execution can't
-  # modify the app or drop files, except in the tmpfs mounts below.
+  # modify the app or drop files, except in /tmp and the log volume.
   read_only: true
   tmpfs:
     # Scratch space for Python/libraries (wiped on every restart).
     - /tmp:size=64m,mode=1777
-    # The app's error log, writable only by the app user (uid 10001).
-    - /app/logs:size=32m,uid=10001,gid=10001,mode=0700
   # Processes can never gain more privileges (blocks setuid binaries).
   security_opt:
     - no-new-privileges:true
@@ -53,7 +56,8 @@ x-app: &app
   cap_drop:
     - ALL
   # Resource limits so one runaway container can't take down the whole VPS.
-  mem_limit: 768m
+  # During a deploy two containers run, so budget for twice this.
+  mem_limit: 512m
   pids_limit: 256
 
   # Give in-flight requests time to finish before Docker kills the container.
@@ -67,20 +71,29 @@ x-app: &app
       max-file: "5"
 
 services:
-  app-1:
+  app-blue:
     <<: *app
-    container_name: starter-app-1
+    profiles: ["blue"]
+    container_name: starter-app-blue
     # Publish ONLY on loopback. A bare "8001:8000" would bypass UFW and expose
     # the app to the internet (Docker writes its own iptables rules).
     # Never change this to a bare port mapping.
     ports:
       - "127.0.0.1:8001:8000"
+    # The app's error log. A named volume outlives the container, so it survives
+    # restarts and deploys. One per colour: both run during a deploy, and two
+    # containers must not rotate the same file.
+    volumes:
+      - logs-blue:/app/logs
 
-  app-2:
+  app-green:
     <<: *app
-    container_name: starter-app-2
+    profiles: ["green"]
+    container_name: starter-app-green
     ports:
       - "127.0.0.1:8002:8000"
+    volumes:
+      - logs-green:/app/logs
 
   # One-off migration runner. The "tools" profile means `docker compose up`
   # never starts it; deploy.sh runs it explicitly with
@@ -89,4 +102,16 @@ services:
     <<: *app
     profiles: ["tools"]
     restart: "no"
+    # Throwaway container: its logs directory can live in RAM.
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/logs:size=32m,uid=10001,gid=10001,mode=0700
     command: ["alembic", "upgrade", "head"]
+
+# Fixed names, so they are easy to find with `docker volume ls`.
+# Never run `docker compose down -v` or `docker volume prune -a` here: both can delete them.
+volumes:
+  logs-blue:
+    name: starter-logs-blue
+  logs-green:
+    name: starter-logs-green

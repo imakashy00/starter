@@ -39,7 +39,7 @@ migrations live in `alembic/versions/`. The database URL always comes from
 4. **Apply locally:** `make migrate`, then check the app works.
 5. **Test the way back:** `make downgrade && make migrate`.
 6. **Commit** the model change and the migration file together.
-7. **Production:** the deploy script backs up the database, then runs `alembic upgrade head` before switching traffic to the new containers.
+7. **Production:** the deploy script backs up the database, then runs `alembic upgrade head` before starting the new container and switching traffic to it (blue-green).
 
 ---
 
@@ -87,7 +87,7 @@ def downgrade():
 
 - **Never edit a migration that has already run in production.** Write a new one instead.
 - **Never delete a migration file** that exists in any environment's history.
-- **Destructive changes take two deploys:** first deploy code that no longer uses the column, then a migration that drops it. With zero-downtime deploys, old and new code run side by side for a moment, so every migration must keep the *currently running* code working.
+- **Destructive changes take two deploys:** first deploy code that no longer uses the column, then a migration that drops it. With zero-downtime deploys, the old code keeps serving on the new schema until traffic switches, so every migration must keep the *currently running* code working.
 - **Back up before migrating production.** `deploy/deploy.sh` does this automatically; for manual runs, take a Neon branch or snapshot first.
 - **One person merges migrations at a time.** Two branches that each add a migration create two heads. Fix it with:
   ```bash
