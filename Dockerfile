@@ -14,7 +14,7 @@
 # =============================================================================
 
 # Pull the official uv binary from Astral's image (pinned so builds are reproducible).
-FROM ghcr.io/astral-sh/uv:0.11.11 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 # ----------------------------------------------------------------------------
 # Stage 1: builder
