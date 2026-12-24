@@ -111,7 +111,7 @@ jobs:
       # Build the image and load it into the runner's local Docker (not pushed
       # yet), so the next step can test it. "type=gha" caches layers between runs.
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -140,7 +140,7 @@ jobs:
       # Push the tested image. Tags: the exact commit SHA (what gets deployed,
       # and what you roll back to) plus "latest" for convenience.
       - name: Push image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
