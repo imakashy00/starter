@@ -5,21 +5,21 @@ description = "Production-ready SaaS starter: FastAPI + HTMX + Postgres, Google 
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "alembic>=1.17.2",
-    "asyncpg>=0.29.0",
-    "authlib>=1.6.5",
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "authlib>=1.10.0",
     "fastapi[standard]>=0.136.1",
-    "greenlet>=3.2.4",
-    "httpx>=0.28.1",
+    "greenlet>=3.5.6",
+    "httpx>=0.29.0",
     "itsdangerous>=2.2.0",
     "jinja2>=3.1.6",
-    "loguru>=0.7.3",
+    "loguru>=0.8.0",
     "psycopg[binary]>=3.3.4",
-    "pydantic-settings>=2.12.0",
+    "pydantic-settings>=2.16.4",
     "pydantic[email]>=2.12.4",
     "pyjwt[crypto]>=2.10.1",
-    "resend>=2.35.0",
-    "sqlalchemy>=2.0.44",
+    "resend>=2.61.0",
+    "sqlalchemy>=2.1.10",
     "uvicorn[standard]>=0.38.0",
 ]
 
